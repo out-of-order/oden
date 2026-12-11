@@ -6,7 +6,7 @@ use crate::completionprovider::LinkCompletionProvider;
 use crate::inputvaluewatcher::InputPersistence;
 use crate::models::Item;
 use crate::repository::{ContentRepository, LinkRepository};
-use crate::state::SelectedIdState;
+use crate::state::{FontSizeState, SelectedIdState};
 use crate::store::ItemStore;
 use comrak_gpui::{MermaidDiagrams, parse_links, render_document};
 use gpui::{
@@ -220,8 +220,10 @@ impl Render for EditorView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let content = self.input_state.read(cx).value();
         let selected_id_state = self.selected_id_state.clone();
+        let font_scale = FontSizeState::get(cx).scale();
         let rendered_document = render_document(
             content.as_ref(),
+            font_scale,
             &mut self.mermaid_diagrams,
             cx,
             move |href, cx, _window| {
@@ -242,6 +244,7 @@ impl Render for EditorView {
         let input_state = self.input_state.clone();
         let preview_scroll_handle = self.preview_scroll_handle.clone();
         let scroll_sync = self.scroll_sync.clone();
+        let font_size = FontSizeState::get(cx).size();
         let theme = cx.theme();
         div()
             .flex()
@@ -264,7 +267,8 @@ impl Render for EditorView {
                         Editor::new(&self.input_state)
                             .h_full()
                             .border(px(0.))
-                            .font_family("JetBrainsMono Nerd Font"),
+                            .font_family("JetBrainsMono Nerd Font")
+                            .text_size(font_size),
                     )
                     .child(
                         canvas(

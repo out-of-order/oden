@@ -33,14 +33,14 @@ impl AssetSource for Assets {
     }
 }
 
-use crate::actions::{DeleteItem, ToggleList};
+use crate::actions::{DecreaseFontSize, DeleteItem, IncreaseFontSize, ResetFontSize, ToggleList};
 use crate::appstatus::AppStatus;
 use crate::persistence::PersistencePerNote;
 use crate::repository::{
     ContentRepository, DeleteItemRepository, ItemRepository, LinkRepository, TagsRepository,
     TitleRepository,
 };
-use crate::state::{AppMode, SelectedIdState};
+use crate::state::{AppMode, FontSizeState, SelectedIdState};
 use crate::{root::AppRoot, store::ItemStore};
 use oden_core::db::setup_database;
 
@@ -72,10 +72,15 @@ async fn main() -> anyhow::Result<()> {
             cx.bind_keys([
                 KeyBinding::new("cmd-backspace", DeleteItem, Some("LIST")),
                 KeyBinding::new("cmd-b", ToggleList, Some("ROOT || LIST")),
+                KeyBinding::new("cmd-+", IncreaseFontSize, Some("ROOT || LIST")),
+                KeyBinding::new("cmd-=", IncreaseFontSize, Some("ROOT || LIST")),
+                KeyBinding::new("cmd--", DecreaseFontSize, Some("ROOT || LIST")),
+                KeyBinding::new("cmd-0", ResetFontSize, Some("ROOT || LIST")),
             ]);
             gpui_component::init(cx);
             setup_markdown_language_config(cx);
             AppStatus::init(cx);
+            FontSizeState::init(cx);
             PersistencePerNote::init(cx);
             setup_theme(cx);
             let window_options = WindowOptions {
@@ -133,7 +138,7 @@ fn setup_markdown_language_config(cx: &mut App) {
 }
 
 fn setup_theme(cx: &mut App) {
-    let theme_name = SharedString::from("Kanagawa Dragon");
+    let theme_name = SharedString::from("Tokyo Night");
     if let Err(err) = ThemeRegistry::watch_dir(PathBuf::from("./themes"), cx, move |cx| {
         if let Some(theme) = ThemeRegistry::global(cx).themes().get(&theme_name).cloned() {
             Theme::global_mut(cx).apply_config(&theme);

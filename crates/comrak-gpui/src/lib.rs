@@ -14,7 +14,7 @@ use comrak::nodes::{Ast, ListType};
 use comrak::{Arena, Options, parse_document};
 use gpui::{
     AnyElement, App, ElementId, Font, FontFeatures, FontStyle, FontWeight, InteractiveText,
-    IntoElement, ParentElement, SharedString, Styled, StyledText, TextRun, Window, div, px, rems,
+    IntoElement, ParentElement, Pixels, SharedString, Styled, StyledText, TextRun, Window, div, px,
 };
 use gpui_component::checkbox::Checkbox;
 use gpui_component::highlighter::SyntaxHighlighter;
@@ -51,12 +51,15 @@ struct RenderingContext<'a> {
     in_blockquote: bool,
     list_depth: usize,
     mermaid_blocks: &'a MermaidBlocks,
+    // the size of 1em; headings, gaps and code scale from it.
+    base_size: Pixels,
 }
 
 /// parses a markdown document using comrak and returns a
-/// renderable gpui element
+/// renderable gpui element. `scale` multiplies the theme font size (1.0 = unscaled).
 pub fn render_document(
     document: &str,
+    scale: f32,
     mermaid_diagrams: &mut MermaidDiagrams,
     cx: &mut App,
     on_link_click: impl Fn(&str, &mut App, &mut Window) + 'static,
@@ -81,6 +84,7 @@ pub fn render_document(
         in_blockquote: false,
         list_depth: 0,
         mermaid_blocks: &mermaid_blocks,
+        base_size: cx.theme().font_size * scale,
     };
     render_node(root, cx, render_cx, &on_link_click)
 }
@@ -101,7 +105,7 @@ where
             let is_last = idx == children.len() - 1;
             let gap = if is_last { 0. } else { block_for_node(child) };
             div()
-                .pb(rems(gap))
+                .pb(render_context.base_size * gap)
                 .child(render_node(child, cx, render_context, on_link_click))
                 .into_any_element()
         })
@@ -133,7 +137,7 @@ fn bullet_color(list_depth: usize, theme: &Theme) -> gpui::Hsla {
     palette[list_depth.saturating_sub(1) % palette.len()]
 }
 
-fn render_bullet(list_depth: usize, theme: &Theme) -> impl IntoElement {
+fn render_bullet(list_depth: usize, base_size: Pixels, theme: &Theme) -> impl IntoElement {
     let color = bullet_color(list_depth, theme);
     // even depths are rings, so levels stay distinguishable without relying on color alone.
     let circle = if list_depth.is_multiple_of(2) {
@@ -151,7 +155,7 @@ fn render_bullet(list_depth: usize, theme: &Theme) -> impl IntoElement {
         .flex()
         .items_center()
         .flex_shrink_0()
-        .h(rems(1.5))
+        .h(base_size * 1.5)
         .child(circle)
 }
 
@@ -169,6 +173,7 @@ where
     let theme = cx.theme();
     match &node.data().value {
         Document => div()
+            .text_size(render_cx.base_size)
             .p_4()
             .gap_12()
             .size_full()
@@ -181,7 +186,7 @@ where
             .into_any_element(),
         Heading(node_heading) => match node_heading.level {
             1 => div()
-                .text_2xl()
+                .text_size(render_cx.base_size * 1.5)
                 .border_b(px(1.))
                 .border_color(theme.border)
                 .text_color(cx.theme().primary)
@@ -193,7 +198,7 @@ where
                 )
                 .into_any_element(),
             2 => div()
-                .text_xl()
+                .text_size(render_cx.base_size * 1.25)
                 .text_color(cx.theme().secondary_foreground)
                 .font_weight(FontWeight::BOLD)
                 .border_b(px(1.))
@@ -205,7 +210,7 @@ where
                 )
                 .into_any_element(),
             3 => div()
-                .text_lg()
+                .text_size(render_cx.base_size * 1.125)
                 .text_color(cx.theme().accent_foreground)
                 .border_b(px(1.))
                 .border_color(theme.border)
@@ -312,7 +317,7 @@ where
                     div()
                         .child(StyledText::new(literal.clone()).with_highlights(styles))
                         .font_family(theme.mono_font_family.clone())
-                        .text_sm()
+                        .text_size(render_cx.base_size * 0.875)
                         .text_color(theme.secondary_foreground),
                 )
                 .into_any_element()
@@ -353,7 +358,8 @@ where
         }
         Item(metadata) => {
             let symbol = match metadata.list_type {
-                ListType::Bullet => render_bullet(render_cx.list_depth, theme).into_any_element(),
+                ListType::Bullet => render_bullet(render_cx.list_depth, render_cx.base_size, theme)
+                    .into_any_element(),
                 ListType::Ordered => div()
                     .child(SharedString::from(format!("{}.", metadata.start)))
                     .into_any_element(),

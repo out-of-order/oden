@@ -12,9 +12,12 @@ use uuid::Uuid;
 
 use crate::{actions::ToggleList, views::graph::GraphView};
 use crate::{
-    actions::{self, GraphMode, IssueLogs, ListMode, SearchMode, SelectItem, Settings},
+    actions::{
+        self, DecreaseFontSize, GraphMode, IncreaseFontSize, IssueLogs, ListMode, ResetFontSize,
+        SearchMode, SelectItem, Settings,
+    },
     icons::IconName,
-    state::{AppMode, SelectedIdState},
+    state::{AppMode, FontSizeState, SelectedIdState},
     views::{issuelogs::IssueLogsView, list::ListView, titlebar::Titlebar},
 };
 
@@ -186,6 +189,22 @@ impl Render for AppRoot {
             }))
             .on_action(cx.listener(|this, action: &SelectItem, _window, cx| {
                 this.update_selected_id(action.selected_id, cx);
+            }))
+            .on_action(
+                cx.listener(|_this, _action: &IncreaseFontSize, window, cx| {
+                    cx.global_mut::<FontSizeState>().increase();
+                    window.refresh();
+                }),
+            )
+            .on_action(
+                cx.listener(|_this, _action: &DecreaseFontSize, window, cx| {
+                    cx.global_mut::<FontSizeState>().decrease();
+                    window.refresh();
+                }),
+            )
+            .on_action(cx.listener(|_this, _action: &ResetFontSize, window, cx| {
+                cx.global_mut::<FontSizeState>().reset();
+                window.refresh();
             }))
             .on_action(cx.listener(|this, _action: &ToggleList, window, cx| {
                 let show_list_state = this.list_view.read(cx).entities.show_list_state.clone();
