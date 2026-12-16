@@ -17,6 +17,7 @@ pub fn setup(
         ItemStore::mock_store(cx);
         PersistencePerNote::init(cx);
         crate::appstatus::AppStatus::init(cx);
+        crate::state::FontSizeState::init(cx);
         let window = cx
             .open_window(WindowOptions::default(), |window, cx| {
                 let selected_id_state: Entity<SelectedIdState> =

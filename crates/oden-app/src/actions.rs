@@ -7,7 +7,15 @@ actions!(
     [ListMode, SearchMode, GraphMode, Settings, IssueLogs]
 );
 actions!(listMode, [NewItem, DeleteItem]);
-actions!(root, [ToggleList]);
+actions!(
+    root,
+    [
+        ToggleList,
+        IncreaseFontSize,
+        DecreaseFontSize,
+        ResetFontSize
+    ]
+);
 
 #[derive(Clone, PartialEq, serde::Deserialize, schemars::JsonSchema, Action)]
 #[action(namespace=listView)]
