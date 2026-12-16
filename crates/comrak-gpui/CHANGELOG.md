@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/out-of-order/oden/compare/comrak-gpui-v0.6.0...comrak-gpui-v0.7.0) (2026-12-16)
+
+
+### Features
+
+* increase/decrease font-size ([#76](https://github.com/out-of-order/oden/issues/76)) ([fcbd0fa](https://github.com/out-of-order/oden/commit/fcbd0fa0d6427fb9f73266b615e180b0538c3934))
+
 ## [0.6.0](https://github.com/out-of-order/oden/compare/comrak-gpui-v0.5.0...comrak-gpui-v0.6.0) (2026-11-20)
 
 
