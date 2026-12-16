@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.0](https://github.com/out-of-order/oden/compare/oden-v0.24.0...oden-v0.25.0) (2026-12-16)
+
+
+### Features
+
+* increase/decrease font-size ([#76](https://github.com/out-of-order/oden/issues/76)) ([fcbd0fa](https://github.com/out-of-order/oden/commit/fcbd0fa0d6427fb9f73266b615e180b0538c3934))
+
 ## [0.24.0](https://github.com/out-of-order/oden/compare/oden-v0.23.0...oden-v0.24.0) (2026-11-22)
 
 
