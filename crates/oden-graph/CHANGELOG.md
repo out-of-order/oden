@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.1](https://github.com/out-of-order/oden/compare/oden-graph-v0.6.0...oden-graph-v0.6.1) (2026-12-21)
+
+
+### Performance Improvements
+
+* optimize markdown renderer ([3dc0916](https://github.com/out-of-order/oden/commit/3dc091619e9bfd975d11a0913db8351d92a4bafe))
+
 ## [0.6.0](https://github.com/out-of-order/oden/compare/oden-graph-v0.5.0...oden-graph-v0.6.0) (2026-11-11)
 
 
