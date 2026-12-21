@@ -1,4 +1,8 @@
-use std::{cell::Cell, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    ops::Range,
+    rc::Rc,
+};
 
 use gpui::{
     App, AvailableSpace, Bounds, Corners, CursorStyle, DispatchPhase, Element, ElementId,
@@ -8,19 +12,15 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::LinkSpan;
+use crate::{InlineContent, LinkClick, LinkSpan};
 
 const CODE_FONT_SCALE: f32 = 0.875;
 const CHIP_PADDING: f32 = 2.;
 const CHIP_MARGIN: f32 = 2.;
 
-type LinkClick = Rc<dyn Fn(&str, &mut App, &mut Window)>;
-
 pub(crate) struct CodeChipText {
-    text: String,
-    runs: Vec<TextRun>,
-    links: Rc<Vec<LinkSpan>>,
-    code_spans: Vec<Range<usize>>,
+    id: ElementId,
+    content: Rc<InlineContent>,
     background: Hsla,
     border_color: Hsla,
     radius: Pixels,
@@ -47,6 +47,14 @@ pub(crate) struct LayoutState {
     line_height: Pixels,
     baseline: Pixels,
     wrap: bool,
+    last_layout: RefCell<Option<(Option<Pixels>, Rc<InlineLayout>)>>,
+}
+
+struct ShapeCache {
+    content: Rc<InlineContent>,
+    font_size: Pixels,
+    line_height: Pixels,
+    state: Rc<LayoutState>,
 }
 
 pub(crate) struct PaintState {
@@ -68,22 +76,17 @@ struct InlineLayout {
 }
 
 impl CodeChipText {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
-        text: String,
-        runs: Vec<TextRun>,
-        links: Vec<LinkSpan>,
-        code_spans: Vec<Range<usize>>,
+        id: ElementId,
+        content: Rc<InlineContent>,
         background: Hsla,
         border_color: Hsla,
         radius: Pixels,
         on_link_click: LinkClick,
     ) -> Self {
         Self {
-            text,
-            runs,
-            links: Rc::new(links),
-            code_spans,
+            id,
+            content,
             background,
             radius,
             border_color,
@@ -91,14 +94,8 @@ impl CodeChipText {
         }
     }
 
-    fn shape(&self, window: &Window) -> LayoutState {
+    fn shape(&self, font_size: Pixels, line_height: Pixels, window: &Window) -> LayoutState {
         let style = window.text_style();
-        let font_size = style.font_size.to_pixels(window.rem_size());
-        let line_height = window.pixel_snap(
-            style
-                .line_height
-                .to_pixels(font_size.into(), window.rem_size()),
-        );
         let body = window
             .text_system()
             .shape_line(" ".into(), font_size, &[style.to_run(1)], None);
@@ -107,34 +104,62 @@ impl CodeChipText {
             line_height,
             baseline: (line_height + body.ascent - body.descent) / 2.,
             wrap: style.white_space == WhiteSpace::Normal,
+            last_layout: RefCell::new(None),
         }
     }
 
+    fn cached_shape(&self, id: Option<&GlobalElementId>, window: &mut Window) -> Rc<LayoutState> {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = window.pixel_snap(
+            style
+                .line_height
+                .to_pixels(font_size.into(), window.rem_size()),
+        );
+        let Some(id) = id else {
+            return Rc::new(self.shape(font_size, line_height, window));
+        };
+        window.with_element_state(id, |previous: Option<ShapeCache>, window| {
+            let cache = previous
+                .filter(|cache| {
+                    Rc::ptr_eq(&cache.content, &self.content)
+                        && cache.font_size == font_size
+                        && cache.line_height == line_height
+                })
+                .unwrap_or_else(|| ShapeCache {
+                    content: self.content.clone(),
+                    font_size,
+                    line_height,
+                    state: Rc::new(self.shape(font_size, line_height, window)),
+                });
+            (cache.state.clone(), cache)
+        })
+    }
+
     fn shape_tokens(&self, text_system: &WindowTextSystem, font_size: Pixels) -> Vec<Token> {
+        let text = &self.content.text;
+        let code_spans = &self.content.code_spans;
         let mut tokens = Vec::new();
         let mut start = 0;
-        for (end, _) in unicode_linebreak::linebreaks(&self.text) {
-            let hard_break = self.text[start..end].ends_with('\n');
+        for (end, _) in unicode_linebreak::linebreaks(text) {
+            let hard_break = text[start..end].ends_with('\n');
             let text_end = end - usize::from(hard_break);
             let mut fragments = Vec::new();
             let mut offset = start;
             while offset < text_end {
-                let code = self
-                    .code_spans
-                    .iter()
-                    .position(|span| span.contains(&offset));
+                let code = code_spans.iter().position(|span| span.contains(&offset));
                 let fragment_end = if let Some(code) = code {
-                    self.code_spans[code].end.min(text_end)
+                    code_spans[code].end.min(text_end)
                 } else {
-                    self.code_spans
+                    code_spans
                         .iter()
                         .find(|span| span.start > offset)
                         .map_or(text_end, |span| span.start.min(text_end))
                 };
                 let range = offset..fragment_end;
-                let runs = slice_runs(&self.runs, &range);
+                let runs = slice_runs(&self.content.runs, &range);
                 let line = text_system.shape_line(
-                    self.text[range.clone()].to_string().into(),
+                    text[range.clone()].to_string().into(),
                     font_size * if code.is_some() { CODE_FONT_SCALE } else { 1. },
                     &runs,
                     None,
@@ -239,16 +264,33 @@ fn chip_edge(code: Option<usize>) -> Pixels {
     })
 }
 
-fn fitting_prefix(text: &str, available: Pixels, width_at: impl Fn(usize) -> Pixels) -> usize {
-    let ends: Vec<_> = text
+fn fitting_prefix(line: &ShapedLine, available: Pixels) -> usize {
+    let ends: Vec<_> = line
+        .text
         .grapheme_indices(true)
         .map(|(start, grapheme)| start + grapheme.len())
         .collect();
-    let count = ends.partition_point(|end| width_at(*end) <= available);
+    let count = ends.partition_point(|end| line.x_for_index(*end) <= available);
     count.checked_sub(1).map_or(0, |index| ends[index])
 }
 
 impl LayoutState {
+    fn layout_for(
+        &self,
+        wrap_width: Option<Pixels>,
+        text_system: &WindowTextSystem,
+    ) -> Rc<InlineLayout> {
+        let wrap_width = if self.wrap { wrap_width } else { None };
+        if let Some((width, layout)) = self.last_layout.borrow().as_ref()
+            && *width == wrap_width
+        {
+            return layout.clone();
+        }
+        let layout = Rc::new(self.layout(wrap_width, text_system));
+        self.last_layout.replace(Some((wrap_width, layout.clone())));
+        layout
+    }
+
     fn layout(&self, wrap_width: Option<Pixels>, text_system: &WindowTextSystem) -> InlineLayout {
         let mut layout = InlineLayout::default();
         let mut row = Row::default();
@@ -269,22 +311,18 @@ impl LayoutState {
                                 width: px(0.),
                                 ..fragment.clone()
                             }]);
-                        let mut end = fitting_prefix(&fragment.line.text, available, |end| {
-                            text_system
-                                .shape_line(
-                                    fragment.line.text[..end].to_string().into(),
-                                    fragment.line.font_size,
-                                    &slice_runs(&fragment.runs, &(0..end)),
-                                    None,
-                                )
-                                .width()
-                        });
+                        let mut end = fitting_prefix(&fragment.line, available);
                         if end == 0 && row.x > px(0.) {
                             row.finish(&mut layout, self.line_height);
                             continue;
                         }
                         if end == 0 {
-                            end = fragment.line.text.graphemes(true).next().unwrap().len();
+                            end = fragment
+                                .line
+                                .text
+                                .graphemes(true)
+                                .next()
+                                .map_or(fragment.range.len(), str::len);
                         }
                         if end == fragment.range.len() {
                             row.push(fragment, &mut layout, self.line_height);
@@ -366,7 +404,7 @@ impl Element for CodeChipText {
     type PrepaintState = PaintState;
 
     fn id(&self) -> Option<ElementId> {
-        Some("md-paragraph".into())
+        Some(self.id.clone())
     }
 
     fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
@@ -375,12 +413,12 @@ impl Element for CodeChipText {
 
     fn request_layout(
         &mut self,
-        _: Option<&GlobalElementId>,
+        id: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         window: &mut Window,
         _: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let state = Rc::new(self.shape(window));
+        let state = self.cached_shape(id, window);
         let measure = state.clone();
         let id = window.request_measured_layout(
             Default::default(),
@@ -393,7 +431,7 @@ impl Element for CodeChipText {
                 } else {
                     None
                 };
-                measure.layout(width, window.text_system()).size
+                measure.layout_for(width, window.text_system()).size
             },
         );
         (id, state)
@@ -409,10 +447,7 @@ impl Element for CodeChipText {
         _: &mut App,
     ) -> Self::PrepaintState {
         PaintState {
-            layout: Rc::new(state.layout(
-                state.wrap.then_some(bounds.size.width),
-                window.text_system(),
-            )),
+            layout: state.layout_for(Some(bounds.size.width), window.text_system()),
             hitbox: window.insert_hitbox(bounds, HitboxBehavior::Normal),
         }
     }
@@ -448,13 +483,16 @@ impl Element for CodeChipText {
                 .paint(origin, state.line_height, TextAlign::Left, None, window, cx)
                 .ok();
         }
-        if self.links.is_empty() {
+        let Some(id) = id else {
+            return;
+        };
+        if self.content.links.is_empty() {
             return;
         }
-        window.with_element_state::<LinkState, _>(id.unwrap(), |previous, window| {
+        window.with_element_state::<LinkState, _>(id, |previous, window| {
             let link_state = previous.unwrap_or_default();
             let layout = paint.layout.clone();
-            let links = self.links.clone();
+            let links = self.content.links.clone();
             let line_height = state.line_height;
             let hitbox = paint.hitbox.clone();
             let link_at =
@@ -481,7 +519,7 @@ impl Element for CodeChipText {
                 let link_at = link_at.clone();
                 let hitbox = hitbox.clone();
                 let mouse_down = link_state.mouse_down.clone();
-                let links = self.links.clone();
+                let links = self.content.links.clone();
                 let on_link_click = self.on_link_click.clone();
                 move |event: &MouseUpEvent, phase, window, cx| {
                     if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {

@@ -1,131 +1,381 @@
 #![recursion_limit = "256"]
 
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
+use std::slice;
 
-use comrak::arena_tree::Node;
-use comrak::nodes::NodeValue::{
-    self, BlockQuote, Code, CodeBlock, Document, Emph, Heading, Item, LineBreak, Link, List,
-    Paragraph, Strong, TaskItem, Text,
-};
-use comrak::nodes::{Ast, ListType};
-use comrak::{Arena, Options, parse_document};
 use gpui::{
-    AnyElement, App, ElementId, Font, FontFeatures, FontStyle, FontWeight, InteractiveText,
-    IntoElement, ParentElement, Pixels, SharedString, Styled, StyledText, TextRun, Window, div, px,
+    AnyElement, App, ElementId, Entity, Font, FontFeatures, FontStyle, FontWeight, Hsla,
+    InteractiveText, IntoElement, ParentElement, Pixels, SharedString, Styled, StyledText, TextRun,
+    Window, div, px,
 };
+use gpui_component::Theme;
 use gpui_component::checkbox::Checkbox;
-use gpui_component::highlighter::SyntaxHighlighter;
-use gpui_component::{ActiveTheme, Rope, Theme};
 
 mod inline_text;
 mod mermaid;
+mod parser;
+mod preview;
 
 use inline_text::CodeChipText;
-pub use mermaid::MermaidDiagrams;
-use mermaid::{MermaidBlocks, is_mermaid_info};
+use mermaid::MermaidDiagram;
+pub use parser::parse_links;
+use parser::{Block, Event, Highlights, ParsedMarkdown, Tag};
+pub use preview::MarkdownPreview;
 
-thread_local! {
-    static CODE_HIGHLIGHTERS: RefCell<HashMap<String, SyntaxHighlighter>> = RefCell::new(HashMap::new());
-}
+type LinkClick = Rc<dyn Fn(&str, &mut App, &mut Window)>;
 
 #[derive(Clone, Default)]
 struct TextStyle {
     weight: FontWeight,
     style: FontStyle,
-    color: Option<gpui::Hsla>,
-    background_color: Option<gpui::Hsla>,
-    underline: Option<gpui::UnderlineStyle>,
-    strikethrough: Option<gpui::StrikethroughStyle>,
+    color: Option<Hsla>,
 }
 
-#[derive(Copy, Clone)]
-// a struct to store any context that needs to be
-// passed between parent and child nodes.
-// Used for BlockQuote, to change the text color
-// of a paragraph inside a blockquote, and to hand out
-// the mermaid diagram entities in document order.
-struct RenderingContext<'a> {
-    in_blockquote: bool,
-    list_depth: usize,
-    mermaid_blocks: &'a MermaidBlocks,
-    // the size of 1em; headings, gaps and code scale from it.
+#[derive(Clone)]
+pub(crate) struct LinkSpan {
+    range: Range<usize>,
+    href: SharedString,
+}
+
+pub(crate) struct InlineContent {
+    text: SharedString,
+    runs: Vec<TextRun>,
+    links: Rc<[LinkSpan]>,
+    code_spans: Vec<Range<usize>>,
+    index: usize,
+}
+
+enum BlockNode {
+    Paragraph(Rc<InlineContent>),
+    Heading {
+        level: u8,
+        content: Rc<InlineContent>,
+    },
+    BlockQuote(Vec<BlockNode>),
+    List(Vec<BlockNode>),
+    Item {
+        ordered: bool,
+        number: usize,
+        padding: usize,
+        list_depth: usize,
+        children: Vec<BlockNode>,
+    },
+    TaskItem {
+        checked: bool,
+        children: Vec<BlockNode>,
+    },
+    CodeBlock {
+        text: SharedString,
+        highlights: Highlights,
+    },
+    Mermaid(usize),
+}
+
+pub(crate) struct RenderedBlock {
+    nodes: Vec<BlockNode>,
+}
+
+pub(crate) struct RenderArgs<'a> {
+    block_key: u64,
+    occurrence: usize,
+    diagrams: &'a [Entity<MermaidDiagram>],
+    on_link_click: &'a LinkClick,
+    theme: &'a Theme,
     base_size: Pixels,
 }
 
-/// parses a markdown document using comrak and returns a
-/// renderable gpui element. `scale` multiplies the theme font size (1.0 = unscaled).
-pub fn render_document(
-    document: &str,
-    scale: f32,
-    mermaid_diagrams: &mut MermaidDiagrams,
-    cx: &mut App,
-    on_link_click: impl Fn(&str, &mut App, &mut Window) + 'static,
-) -> AnyElement {
-    let arena = Arena::new();
-    let mut options = Options::default();
-    options.extension.tasklist = true;
-    let root = parse_document(&arena, document, &options);
-    let on_link_click = Rc::new(on_link_click);
-    // descendants() is pre-order, the same order render_node visits code blocks in.
-    let mermaid_sources: Vec<SharedString> = root
-        .descendants()
-        .filter_map(|node| match &node.data().value {
-            CodeBlock(code_block) if is_mermaid_info(&code_block.info) => Some(SharedString::from(
-                code_block.literal.trim_end().to_string(),
-            )),
-            _ => None,
-        })
-        .collect();
-    let mermaid_blocks = mermaid_diagrams.sync(&mermaid_sources, cx);
-    let render_cx = RenderingContext {
-        in_blockquote: false,
-        list_depth: 0,
-        mermaid_blocks: &mermaid_blocks,
-        base_size: cx.theme().font_size * scale,
-    };
-    render_node(root, cx, render_cx, &on_link_click)
+#[derive(Clone, Copy, Default)]
+struct BuildContext {
+    in_blockquote: bool,
+    list_depth: usize,
 }
 
-fn render_block_for_children<'a, F>(
-    node: &'a Node<'a, RefCell<Ast>>,
-    cx: &App,
-    render_context: RenderingContext<'_>,
-    on_link_click: &Rc<F>,
-) -> Vec<AnyElement>
-where
-    F: Fn(&str, &mut App, &mut Window) + 'static,
-{
-    let children = node.children().collect::<Vec<_>>();
-    node.children()
-        .enumerate()
-        .map(|(idx, child)| {
-            let is_last = idx == children.len() - 1;
-            let gap = if is_last { 0. } else { block_for_node(child) };
-            div()
-                .pb(render_context.base_size * gap)
-                .child(render_node(child, cx, render_context, on_link_click))
-                .into_any_element()
-        })
-        .collect()
+struct BlockBuilder<'a> {
+    parsed: &'a ParsedMarkdown,
+    theme: &'a Theme,
+    events: slice::Iter<'a, Event>,
+    inline_count: usize,
+    mermaid_count: usize,
 }
 
-// applies semantic gaps between children based on their node type
-fn block_for_node(node: &Node<'_, RefCell<Ast>>) -> f32 {
-    match &node.data().value {
-        NodeValue::Paragraph => 0.8, // rem
-        NodeValue::Heading(_) => 0.4,
-        NodeValue::CodeBlock(_) => 1.0,
-        NodeValue::List(_) => 1.0,
-        NodeValue::BlockQuote => 1.0,
-        _ => 0.6,
+#[derive(Default)]
+struct InlineCollector {
+    text: String,
+    runs: Vec<TextRun>,
+    links: Vec<LinkSpan>,
+    code_spans: Vec<Range<usize>>,
+}
+
+impl InlineCollector {
+    fn push(&mut self, text: &str, family: &SharedString, style: &TextStyle, color: Hsla) {
+        self.text.push_str(text);
+        self.runs.push(TextRun {
+            len: text.len(),
+            font: Font {
+                family: family.clone(),
+                features: FontFeatures::default(),
+                fallbacks: None,
+                weight: style.weight,
+                style: style.style,
+            },
+            color,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        });
+    }
+}
+
+impl BlockBuilder<'_> {
+    fn children(&mut self, context: BuildContext) -> Vec<BlockNode> {
+        let mut nodes = Vec::new();
+        while let Some(event) = self.events.next() {
+            match event {
+                Event::End => break,
+                Event::Start(tag) => {
+                    if let Some(node) = self.container(*tag, context) {
+                        nodes.push(node);
+                    }
+                }
+                Event::CodeBlock(index) => {
+                    if let Some(code_block) = self.parsed.code_blocks.get(*index) {
+                        nodes.push(BlockNode::CodeBlock {
+                            text: code_block.text.clone(),
+                            highlights: code_block.highlights.clone(),
+                        });
+                    }
+                }
+                Event::Mermaid(_) => {
+                    nodes.push(BlockNode::Mermaid(self.mermaid_count));
+                    self.mermaid_count += 1;
+                }
+                Event::Text(_) | Event::Code(_) | Event::SoftBreak | Event::LineBreak => {}
+            }
+        }
+        nodes
+    }
+
+    fn container(&mut self, tag: Tag, context: BuildContext) -> Option<BlockNode> {
+        let theme = self.theme;
+        match tag {
+            Tag::Paragraph => {
+                let style = TextStyle {
+                    color: context.in_blockquote.then_some(theme.muted_foreground),
+                    ..TextStyle::default()
+                };
+                Some(BlockNode::Paragraph(self.inline(&style)))
+            }
+            Tag::Heading(level) => {
+                let color = match level {
+                    1 => Some(theme.primary),
+                    2 => Some(theme.secondary_foreground),
+                    3 => Some(theme.accent_foreground),
+                    _ => None,
+                };
+                let style = TextStyle {
+                    weight: if color.is_some() {
+                        FontWeight::BOLD
+                    } else {
+                        FontWeight::default()
+                    },
+                    color,
+                    ..TextStyle::default()
+                };
+                Some(BlockNode::Heading {
+                    level,
+                    content: self.inline(&style),
+                })
+            }
+            Tag::BlockQuote => Some(BlockNode::BlockQuote(self.children(BuildContext {
+                in_blockquote: true,
+                ..context
+            }))),
+            Tag::List => Some(BlockNode::List(self.children(BuildContext {
+                list_depth: context.list_depth + 1,
+                ..context
+            }))),
+            Tag::Item {
+                ordered,
+                number,
+                padding,
+            } => Some(BlockNode::Item {
+                ordered,
+                number,
+                padding,
+                list_depth: context.list_depth,
+                children: self.children(context),
+            }),
+            Tag::TaskItem { checked } => Some(BlockNode::TaskItem {
+                checked,
+                children: self.children(context),
+            }),
+            Tag::Strong | Tag::Emphasis | Tag::Link(_) => {
+                self.children(context);
+                None
+            }
+        }
+    }
+
+    fn inline(&mut self, style: &TextStyle) -> Rc<InlineContent> {
+        let mut collector = InlineCollector::default();
+        self.collect(style, &mut collector);
+        let index = self.inline_count;
+        self.inline_count += 1;
+        Rc::new(InlineContent {
+            text: SharedString::from(collector.text),
+            runs: collector.runs,
+            links: collector.links.into(),
+            code_spans: collector.code_spans,
+            index,
+        })
+    }
+
+    fn collect(&mut self, style: &TextStyle, collector: &mut InlineCollector) {
+        let theme = self.theme;
+        let color = style.color.unwrap_or(theme.foreground);
+        while let Some(event) = self.events.next() {
+            match event {
+                Event::End => return,
+                Event::Text(range) => {
+                    collector.push(
+                        &self.parsed.text[range.clone()],
+                        &theme.font_family,
+                        style,
+                        color,
+                    );
+                }
+                Event::SoftBreak => collector.push(" ", &theme.font_family, style, color),
+                Event::LineBreak => collector.push("\n", &theme.font_family, style, color),
+                Event::Code(range) => {
+                    let start = collector.text.len();
+                    collector.push(
+                        &self.parsed.text[range.clone()],
+                        &theme.mono_font_family,
+                        style,
+                        theme.primary,
+                    );
+                    collector.code_spans.push(start..collector.text.len());
+                }
+                Event::Start(Tag::Strong) => {
+                    let child_style = TextStyle {
+                        color: Some(theme.red),
+                        weight: FontWeight::BOLD,
+                        ..style.clone()
+                    };
+                    self.collect(&child_style, collector);
+                }
+                Event::Start(Tag::Emphasis) => {
+                    let child_style = TextStyle {
+                        color: Some(theme.green),
+                        style: FontStyle::Italic,
+                        ..style.clone()
+                    };
+                    self.collect(&child_style, collector);
+                }
+                Event::Start(Tag::Link(index)) => {
+                    let child_style = TextStyle {
+                        color: Some(theme.link),
+                        ..style.clone()
+                    };
+                    let start = collector.text.len();
+                    self.collect(&child_style, collector);
+                    let end = collector.text.len();
+                    if let Some(href) = self.parsed.links.get(*index)
+                        && end > start
+                    {
+                        collector.links.push(LinkSpan {
+                            range: start..end,
+                            href: href.clone(),
+                        });
+                    }
+                }
+                Event::Start(_) => self.collect(style, collector),
+                Event::CodeBlock(_) | Event::Mermaid(_) => {}
+            }
+        }
+    }
+}
+
+impl RenderedBlock {
+    pub(crate) fn build(parsed: &ParsedMarkdown, block: &Block, theme: &Theme) -> Self {
+        let mut builder = BlockBuilder {
+            parsed,
+            theme,
+            events: parsed.events[block.events.clone()].iter(),
+            inline_count: 0,
+            mermaid_count: 0,
+        };
+        RenderedBlock {
+            nodes: builder.children(BuildContext::default()),
+        }
+    }
+
+    pub(crate) fn gap(&self) -> f32 {
+        match self.nodes.first() {
+            Some(BlockNode::Paragraph(_)) => 0.8,
+            Some(BlockNode::Heading { .. }) => 0.4,
+            Some(
+                BlockNode::CodeBlock { .. }
+                | BlockNode::Mermaid(_)
+                | BlockNode::List(_)
+                | BlockNode::BlockQuote(_),
+            ) => 1.0,
+            _ => 0.6,
+        }
+    }
+
+    pub(crate) fn render(&self, args: &RenderArgs) -> AnyElement {
+        div()
+            .children(self.nodes.iter().map(|node| node.render(args)))
+            .into_any_element()
+    }
+}
+
+impl RenderArgs<'_> {
+    fn inline_id(&self, index: usize) -> ElementId {
+        let mut hasher = DefaultHasher::new();
+        (self.block_key, self.occurrence, index).hash(&mut hasher);
+        ElementId::NamedInteger("md-inline".into(), hasher.finish())
+    }
+
+    fn render_inline(&self, content: &Rc<InlineContent>) -> AnyElement {
+        let id = self.inline_id(content.index);
+        let theme = self.theme;
+        if !content.code_spans.is_empty() {
+            return CodeChipText::new(
+                id,
+                content.clone(),
+                theme.secondary,
+                theme.border,
+                theme.radius,
+                self.on_link_click.clone(),
+            )
+            .into_any_element();
+        }
+        let ranges: Vec<Range<usize>> = content
+            .links
+            .iter()
+            .map(|link| link.range.clone())
+            .collect();
+        let links = content.links.clone();
+        let on_link_click = self.on_link_click.clone();
+        InteractiveText::new(
+            id,
+            StyledText::new(content.text.clone()).with_runs(content.runs.clone()),
+        )
+        .on_click(ranges, move |index, window, cx| {
+            if let Some(link) = links.get(index) {
+                on_link_click(&link.href, cx, window);
+            }
+        })
+        .into_any_element()
     }
 }
 
 // list_depth is 1-based: the outermost list has depth 1.
-fn bullet_color(list_depth: usize, theme: &Theme) -> gpui::Hsla {
+fn bullet_color(list_depth: usize, theme: &Theme) -> Hsla {
     let palette = [
         theme.blue,
         theme.green,
@@ -159,150 +409,89 @@ fn render_bullet(list_depth: usize, base_size: Pixels, theme: &Theme) -> impl In
         .child(circle)
 }
 
-// recursively traverses the AST tree by using the children() method and maps
-// each child into a gpui element
-fn render_node<'a, F>(
-    node: &'a Node<'a, RefCell<Ast>>,
-    cx: &App,
-    render_cx: RenderingContext<'_>,
-    on_link_click: &Rc<F>,
-) -> AnyElement
-where
-    F: Fn(&str, &mut App, &mut Window) + 'static,
-{
-    let theme = cx.theme();
-    match &node.data().value {
-        Document => div()
-            .text_size(render_cx.base_size)
-            .p_4()
-            .gap_12()
-            .size_full()
-            .children(render_block_for_children(
-                node,
-                cx,
-                render_cx,
-                on_link_click,
-            ))
-            .into_any_element(),
-        Heading(node_heading) => match node_heading.level {
-            1 => div()
-                .text_size(render_cx.base_size * 1.5)
-                .border_b(px(1.))
-                .border_color(theme.border)
-                .text_color(cx.theme().primary)
-                .font_weight(FontWeight::BOLD)
-                .children(
-                    node.children()
-                        .map(|node| render_node(node, cx, render_cx, on_link_click))
-                        .collect::<Vec<_>>(),
-                )
-                .into_any_element(),
-            2 => div()
-                .text_size(render_cx.base_size * 1.25)
-                .text_color(cx.theme().secondary_foreground)
-                .font_weight(FontWeight::BOLD)
-                .border_b(px(1.))
-                .border_color(theme.border)
-                .children(
-                    node.children()
-                        .map(|node| render_node(node, cx, render_cx, on_link_click))
-                        .collect::<Vec<_>>(),
-                )
-                .into_any_element(),
-            3 => div()
-                .text_size(render_cx.base_size * 1.125)
-                .text_color(cx.theme().accent_foreground)
-                .border_b(px(1.))
-                .border_color(theme.border)
-                .font_weight(FontWeight::BOLD)
-                .children(
-                    node.children()
-                        .map(|node| render_node(node, cx, render_cx, on_link_click))
-                        .collect::<Vec<_>>(),
-                )
-                .into_any_element(),
-            _ => div()
-                .children(
-                    node.children()
-                        .map(|node| render_node(node, cx, render_cx, on_link_click))
-                        .collect::<Vec<_>>(),
-                )
-                .into_any_element(),
-        },
-        Paragraph => {
-            let mut text = String::new();
-            let mut runs = vec![];
-            let mut links = vec![];
-            let mut code_spans = vec![];
-            let text_style = if render_cx.in_blockquote {
-                TextStyle {
-                    color: Some(theme.muted_foreground),
-                    ..Default::default()
-                }
-            } else {
-                TextStyle::default()
-            };
-            collect_segments(
-                node,
-                &mut text,
-                &text_style,
-                &mut runs,
-                &mut links,
-                &mut code_spans,
-                theme,
-            );
-            if !code_spans.is_empty() {
-                return CodeChipText::new(
-                    text,
-                    runs,
-                    links,
-                    code_spans,
-                    theme.secondary,
-                    theme.border,
-                    theme.radius,
-                    on_link_click.clone(),
-                )
-                .into_any_element();
-            }
-            let ranges: Vec<Range<usize>> = links.iter().map(|link| link.range.clone()).collect();
-            let styled_text = StyledText::new(text).with_runs(runs);
-            let on_link_click = on_link_click.clone();
-            InteractiveText::new(
-                ElementId::Name(SharedString::from("md-paragraph")),
-                styled_text,
-            )
-            .on_click(ranges, move |index, window, cx| {
-                let link = &links[index];
-                on_link_click(&link.href, cx, window);
-            })
-            .into_any_element()
-        }
-        Text(cow) => {
-            let text = cow.as_ref().to_string();
-            div().child(text).into_any_element()
-        }
-        CodeBlock(code_block) if is_mermaid_info(&code_block.info) => {
-            match render_cx.mermaid_blocks.take_next() {
-                Some(diagram) => diagram.into_any_element(),
-                None => div().into_any_element(),
-            }
-        }
-        CodeBlock(code_block) => {
-            let literal = &code_block.literal;
-            let mut literal = literal.clone();
-            let _ = literal.pop();
-            let lang = code_block.info.split_whitespace().next().unwrap_or("");
-            let styles = CODE_HIGHLIGHTERS.with(|cache| {
-                let mut highlighter = cache.borrow_mut();
-                let highlighter = highlighter
-                    .entry(lang.to_string())
-                    .or_insert_with(|| SyntaxHighlighter::new(lang));
-                let text: &Rope = &Rope::from_str(&literal[..]);
-                highlighter.update(None, text, None);
-                highlighter.styles(&(0..literal.len()), cx.theme().highlight_theme.as_ref())
-            });
+impl BlockNode {
+    fn render_children(children: &[BlockNode], args: &RenderArgs) -> Vec<AnyElement> {
+        children.iter().map(|child| child.render(args)).collect()
+    }
 
-            div()
+    fn render(&self, args: &RenderArgs) -> AnyElement {
+        let theme = args.theme;
+        match self {
+            BlockNode::Paragraph(content) => args.render_inline(content),
+            BlockNode::Heading { level, content } => {
+                let heading = div().child(args.render_inline(content));
+                let scale = match level {
+                    1 => 1.5,
+                    2 => 1.25,
+                    3 => 1.125,
+                    _ => return heading.into_any_element(),
+                };
+                heading
+                    .text_size(args.base_size * scale)
+                    .border_b(px(1.))
+                    .border_color(theme.border)
+                    .into_any_element()
+            }
+            BlockNode::BlockQuote(children) => div()
+                .flex()
+                .flex_col()
+                .p_2()
+                .border_l(px(4.))
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .children(Self::render_children(children, args))
+                .into_any_element(),
+            BlockNode::List(children) => div()
+                .flex()
+                .flex_col()
+                .children(Self::render_children(children, args))
+                .into_any_element(),
+            BlockNode::Item {
+                ordered,
+                number,
+                padding,
+                list_depth,
+                children,
+            } => {
+                let symbol = if *ordered {
+                    div()
+                        .child(SharedString::from(format!("{number}.")))
+                        .into_any_element()
+                } else {
+                    render_bullet(*list_depth, args.base_size, theme).into_any_element()
+                };
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .pl(px(*padding as f32))
+                    .child(symbol)
+                    .child(
+                        // text wrappers should have flex_1, so text wraps to available width.
+                        div()
+                            .flex_1()
+                            .w_full()
+                            .min_w_0()
+                            .children(Self::render_children(children, args)),
+                    )
+                    .into_any_element()
+            }
+            BlockNode::TaskItem { checked, children } => div()
+                .flex()
+                .flex_row()
+                .items_start()
+                .gap_2()
+                .w_full()
+                .child(Checkbox::new("list-item-checkbox").checked(*checked))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .mt(-px(5.))
+                        .children(Self::render_children(children, args)),
+                )
+                .into_any_element(),
+            BlockNode::CodeBlock { text, highlights } => div()
                 .border(px(0.5))
                 .border_color(theme.colors.border)
                 .rounded_lg()
@@ -315,210 +504,21 @@ where
                 .justify_center()
                 .child(
                     div()
-                        .child(StyledText::new(literal.clone()).with_highlights(styles))
+                        .child(
+                            StyledText::new(text.clone())
+                                .with_highlights(highlights.iter().cloned()),
+                        )
                         .font_family(theme.mono_font_family.clone())
-                        .text_size(render_cx.base_size * 0.875)
+                        .text_size(args.base_size * 0.875)
                         .text_color(theme.secondary_foreground),
                 )
-                .into_any_element()
-        }
-        BlockQuote => {
-            let block_quote_render_cx = RenderingContext {
-                in_blockquote: true,
-                ..render_cx
-            };
-            div()
-                .flex()
-                .flex_col()
-                .p_2()
-                .border_l(px(4.))
-                .border_color(theme.border)
-                .bg(theme.muted)
-                .children(
-                    node.children()
-                        .map(|node| render_node(node, cx, block_quote_render_cx, on_link_click))
-                        .collect::<Vec<_>>(),
-                )
-                .into_any_element()
-        }
-        List(_) => {
-            let list_render_cx = RenderingContext {
-                list_depth: render_cx.list_depth + 1,
-                ..render_cx
-            };
-            div()
-                .flex()
-                .flex_col()
-                .children(
-                    node.children()
-                        .map(|node| render_node(node, cx, list_render_cx, on_link_click))
-                        .collect::<Vec<_>>(),
-                )
-                .into_any_element()
-        }
-        Item(metadata) => {
-            let symbol = match metadata.list_type {
-                ListType::Bullet => render_bullet(render_cx.list_depth, render_cx.base_size, theme)
-                    .into_any_element(),
-                ListType::Ordered => div()
-                    .child(SharedString::from(format!("{}.", metadata.start)))
-                    .into_any_element(),
-            };
-            div()
-                .flex()
-                .flex_row()
-                .gap_2()
-                .pl(px(metadata.padding as f32))
-                .child(symbol)
-                .child(
-                    // text wrappers should have flex_1, so text wraps to available width.
-                    div().flex_1().w_full().min_w_0().children(
-                        node.children()
-                            .map(|node| render_node(node, cx, render_cx, on_link_click))
-                            .collect::<Vec<_>>(),
-                    ),
-                )
-                .into_any_element()
-        }
-        TaskItem(metadata) => div()
-            .flex()
-            .flex_row()
-            .items_start()
-            .gap_2()
-            .w_full()
-            .child(Checkbox::new("list-item-checkbox").checked(metadata.symbol.is_some()))
-            .child(
-                div().flex_1().min_w_0().mt(-px(5.)).children(
-                    node.children()
-                        .map(|node| render_node(node, cx, render_cx, on_link_click))
-                        .collect::<Vec<_>>(),
-                ),
-            )
-            .into_any_element(),
-        _ => div().into_any_element(),
-    }
-}
-
-/// parses the links in the documents and returns them.
-pub fn parse_links(document: &str) -> Vec<String> {
-    let mut links = Vec::new();
-    let options = Options::default();
-    let arena = Arena::new();
-    let root = parse_document(&arena, document, &options);
-    for child in root.children() {
-        if let Paragraph = child.data().value {
-            for text_node in child.children() {
-                if let Link(node_link) = &text_node.data().value {
-                    links.push(node_link.url.clone());
-                }
-            }
+                .into_any_element(),
+            BlockNode::Mermaid(index) => match args.diagrams.get(*index) {
+                Some(diagram) => diagram.clone().into_any_element(),
+                None => div().into_any_element(),
+            },
         }
     }
-    links
-}
-
-// collect text segments, register text runs, and return one StyledText block.
-fn collect_segments<'a>(
-    node: &'a Node<'a, RefCell<Ast>>,
-    text: &mut String,
-    style: &TextStyle,
-    runs: &mut Vec<TextRun>,
-    links: &mut Vec<LinkSpan>,
-    code_spans: &mut Vec<Range<usize>>,
-    theme: &Theme,
-) {
-    for child in node.children() {
-        match &child.data().value {
-            Text(cow) => {
-                let s = cow.as_ref();
-                text.push_str(s);
-                runs.push(TextRun {
-                    len: s.len(),
-                    font: Font {
-                        family: theme.font_family.clone(),
-                        features: FontFeatures::default(),
-                        fallbacks: None,
-                        weight: style.weight,
-                        style: style.style,
-                    },
-                    color: style.color.unwrap_or(theme.foreground),
-                    background_color: style.background_color,
-                    underline: style.underline,
-                    strikethrough: style.strikethrough,
-                });
-            }
-            LineBreak => {
-                text.push('\n');
-                runs.push(TextRun {
-                    len: 1,
-                    font: Font {
-                        family: theme.font_family.clone(),
-                        features: FontFeatures::default(),
-                        fallbacks: None,
-                        weight: style.weight,
-                        style: style.style,
-                    },
-                    color: style.color.unwrap_or(theme.foreground),
-                    background_color: style.background_color,
-                    underline: style.underline,
-                    strikethrough: style.strikethrough,
-                });
-            }
-            Strong => {
-                let mut child_style = style.clone();
-                child_style.color = Some(theme.red);
-                child_style.weight = FontWeight::BOLD;
-                collect_segments(child, text, &child_style, runs, links, code_spans, theme);
-            }
-            Emph => {
-                let mut child_style = style.clone();
-                child_style.color = Some(theme.green);
-                child_style.style = FontStyle::Italic;
-                collect_segments(child, text, &child_style, runs, links, code_spans, theme);
-            }
-            Link(node_link) => {
-                let mut child_style = style.clone();
-                child_style.color = Some(theme.link);
-                let start = text.len();
-                collect_segments(child, text, &child_style, runs, links, code_spans, theme);
-                let end = text.len();
-                if end > start {
-                    links.push(LinkSpan {
-                        range: Range { start, end },
-                        href: node_link.url.clone(),
-                    });
-                }
-            }
-            Code(node_code) => {
-                let s = &node_code.literal;
-                let start = text.len();
-                text.push_str(s);
-                let end = text.len();
-                runs.push(TextRun {
-                    len: s.len(),
-                    font: Font {
-                        family: theme.mono_font_family.clone(),
-                        features: FontFeatures::default(),
-                        fallbacks: None,
-                        weight: style.weight,
-                        style: style.style,
-                    },
-                    color: theme.primary,
-                    background_color: None,
-                    underline: style.underline,
-                    strikethrough: style.strikethrough,
-                });
-                code_spans.push(Range { start, end });
-            }
-            _ => {}
-        }
-    }
-}
-
-#[derive(Clone)]
-struct LinkSpan {
-    range: Range<usize>,
-    href: String,
 }
 
 #[cfg(test)]

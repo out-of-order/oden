@@ -1,4 +1,4 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicU64, atomic::Ordering};
@@ -35,49 +35,6 @@ pub(crate) fn is_mermaid_info(info: &str) -> bool {
         .is_some_and(|language| language.eq_ignore_ascii_case("mermaid"))
 }
 
-/// Diagram entities that outlive a single call to `render_document`, one per
-/// mermaid block position in the document, so zoom, pan and the rendered image
-/// survive re-renders and edits of the source.
-#[derive(Default)]
-pub struct MermaidDiagrams {
-    entities: Vec<Entity<MermaidDiagram>>,
-}
-
-impl MermaidDiagrams {
-    pub(crate) fn sync(&mut self, sources: &[SharedString], cx: &mut App) -> MermaidBlocks {
-        self.entities.truncate(sources.len());
-        for (index, source) in sources.iter().enumerate() {
-            match self.entities.get(index) {
-                Some(entity) => {
-                    entity.update(cx, |diagram, cx| diagram.set_source(source.clone(), cx));
-                }
-                None => {
-                    let entity = cx.new(|cx| MermaidDiagram::new(source.clone(), cx));
-                    self.entities.push(entity);
-                }
-            }
-        }
-        MermaidBlocks {
-            entities: self.entities.clone(),
-            next: Cell::new(0),
-        }
-    }
-}
-
-/// The diagrams of one render pass, handed out in document order.
-pub(crate) struct MermaidBlocks {
-    entities: Vec<Entity<MermaidDiagram>>,
-    next: Cell<usize>,
-}
-
-impl MermaidBlocks {
-    pub(crate) fn take_next(&self) -> Option<Entity<MermaidDiagram>> {
-        let index = self.next.get();
-        self.next.set(index + 1);
-        self.entities.get(index).cloned()
-    }
-}
-
 #[derive(Clone, PartialEq)]
 struct ThemeKey {
     dark: bool,
@@ -103,7 +60,7 @@ pub(crate) struct MermaidDiagram {
 }
 
 impl MermaidDiagram {
-    fn new(source: SharedString, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(source: SharedString, cx: &mut Context<Self>) -> Self {
         let weak_diagram = cx.weak_entity();
         let on_maximize: MaximizeHandler = Rc::new(move |window, cx| {
             if let Some(diagram) = weak_diagram.upgrade() {
@@ -129,7 +86,7 @@ impl MermaidDiagram {
         diagram
     }
 
-    fn set_source(&mut self, source: SharedString, cx: &mut Context<Self>) {
+    pub(crate) fn set_source(&mut self, source: SharedString, cx: &mut Context<Self>) {
         if self.source == source {
             return;
         }

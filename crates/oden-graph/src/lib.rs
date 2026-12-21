@@ -1,4 +1,4 @@
-#[cfg(debug_assertions)]
+#[cfg(any(test, debug_assertions))]
 pub mod fixtures;
 pub mod forces;
 mod quadtree;

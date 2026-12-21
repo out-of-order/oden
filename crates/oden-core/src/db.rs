@@ -2,13 +2,16 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::Result;
+#[cfg(debug_assertions)]
 use chrono::Utc;
 use directories::ProjectDirs;
+#[cfg(debug_assertions)]
 use sea_orm::{
-    ActiveModelTrait, ActiveValue::Set, Database, DatabaseConnection, EntityTrait,
-    sea_query::value::prelude::serde_json::json,
+    ActiveModelTrait, ActiveValue::Set, EntityTrait, sea_query::value::prelude::serde_json::json,
 };
+use sea_orm::{Database, DatabaseConnection};
 use url::Url;
+#[cfg(debug_assertions)]
 use uuid::Uuid;
 
 use crate::{
