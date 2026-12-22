@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.1](https://github.com/out-of-order/oden/compare/oden-v0.25.0...oden-v0.25.1) (2026-12-21)
+
+
+### Performance Improvements
+
+* optimize markdown renderer ([3dc0916](https://github.com/out-of-order/oden/commit/3dc091619e9bfd975d11a0913db8351d92a4bafe))
+
 ## [0.25.0](https://github.com/out-of-order/oden/compare/oden-v0.24.0...oden-v0.25.0) (2026-12-16)
 
 

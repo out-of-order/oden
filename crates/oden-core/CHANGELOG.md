@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.1](https://github.com/out-of-order/oden/compare/oden-core-v0.8.0...oden-core-v0.8.1) (2026-12-21)
+
+
+### Performance Improvements
+
+* optimize markdown renderer ([3dc0916](https://github.com/out-of-order/oden/commit/3dc091619e9bfd975d11a0913db8351d92a4bafe))
+
 ## [0.8.0](https://github.com/out-of-order/oden/compare/oden-core-v0.7.0...oden-core-v0.8.0) (2026-11-19)
 
 
