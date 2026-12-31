@@ -13,7 +13,9 @@ actions!(
         ToggleList,
         IncreaseFontSize,
         DecreaseFontSize,
-        ResetFontSize
+        ResetFontSize,
+        ToggleEditorZoom,
+        TogglePreviewZoom
     ]
 );
 

@@ -10,7 +10,6 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
-use crate::{actions::ToggleList, views::graph::GraphView};
 use crate::{
     actions::{
         self, DecreaseFontSize, GraphMode, IncreaseFontSize, IssueLogs, ListMode, ResetFontSize,
@@ -19,6 +18,10 @@ use crate::{
     icons::IconName,
     state::{AppMode, FontSizeState, SelectedIdState},
     views::{issuelogs::IssueLogsView, list::ListView, titlebar::Titlebar},
+};
+use crate::{
+    actions::{ToggleEditorZoom, ToggleList, TogglePreviewZoom},
+    views::{graph::GraphView, panels::Tile},
 };
 
 const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
@@ -206,6 +209,24 @@ impl Render for AppRoot {
                 cx.global_mut::<FontSizeState>().reset();
                 window.refresh();
             }))
+            .on_action(cx.listener(|this, _action: &ToggleEditorZoom, window, cx| {
+                if *this.app_mode.read(cx) == AppMode::List {
+                    let editor = this.list_view.read(cx).editor();
+                    editor.update(cx, |editor, cx| {
+                        editor.toggle_zoom(Tile::Editor, window, cx)
+                    });
+                }
+            }))
+            .on_action(
+                cx.listener(|this, _action: &TogglePreviewZoom, window, cx| {
+                    if *this.app_mode.read(cx) == AppMode::List {
+                        let editor = this.list_view.read(cx).editor();
+                        editor.update(cx, |editor, cx| {
+                            editor.toggle_zoom(Tile::Preview, window, cx)
+                        });
+                    }
+                }),
+            )
             .on_action(cx.listener(|this, _action: &ToggleList, window, cx| {
                 let show_list_state = this.list_view.read(cx).entities.show_list_state.clone();
                 show_list_state.update(cx, |show_list, _cx| {
