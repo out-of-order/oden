@@ -8,14 +8,13 @@ use crate::models::Item;
 use crate::repository::{ContentRepository, LinkRepository};
 use crate::state::{FontSizeState, SelectedIdState};
 use crate::store::ItemStore;
+use crate::views::panels::{EditorWorkspace, Tile};
 use comrak_gpui::{MarkdownPreview, parse_links};
 use gpui::{
-    App, AppContext, Context, Entity, ParentElement, Pixels, Render, SharedString, StyleRefinement,
-    Styled, Subscription, Window, canvas, div, point, px,
+    App, AppContext, Context, Entity, ParentElement, Pixels, Render, SharedString, Styled,
+    Subscription, Window, canvas, div, point, px,
 };
-use gpui_component::ActiveTheme;
-use gpui_component::input::{Editor, EditorState, InputEvent};
-use gpui_component::scroll::ScrollableElement;
+use gpui_component::input::{EditorState, InputEvent};
 use uuid::Uuid;
 
 pub struct EditorView {
@@ -23,6 +22,7 @@ pub struct EditorView {
     selected_id_state: Entity<SelectedIdState>,
     preview: Entity<MarkdownPreview>,
     scroll_sync: Rc<ScrollSync>,
+    workspace: Entity<EditorWorkspace>,
     _selected_id_state_sub: Subscription,
     _input_state_sub: Subscription,
     _font_size_sub: Subscription,
@@ -141,7 +141,10 @@ impl EditorView {
             view.preview
                 .update(cx, |preview, cx| preview.set_scale(scale, cx));
         });
+        let workspace =
+            cx.new(|cx| EditorWorkspace::new(input_state.clone(), preview.clone(), window, cx));
         EditorView {
+            workspace,
             input_state,
             selected_id_state,
             preview,
@@ -150,6 +153,11 @@ impl EditorView {
             _selected_id_state_sub,
             _font_size_sub,
         }
+    }
+
+    pub(crate) fn toggle_zoom(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.toggle_zoom(tile, window, cx));
     }
 
     fn get_item_for_selected_id(cx: &mut Context<Self>, selected_id: Uuid) -> Option<Item> {
@@ -249,67 +257,25 @@ fn sync_scroll(
 }
 
 impl Render for EditorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl gpui::IntoElement {
         let input_state = self.input_state.clone();
         let preview = self.preview.clone();
         let scroll_sync = self.scroll_sync.clone();
-        let font_size = FontSizeState::get(cx).size();
-        let theme = cx.theme();
         div()
-            .flex()
-            .flex_row()
+            .relative()
             .size_full()
             .p_1()
-            .gap_1()
             .overflow_hidden()
+            .child(self.workspace.clone())
             .child(
-                div()
-                    .flex_1()
-                    .w_0()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .rounded_lg()
-                    .border(px(1.))
-                    .border_color(theme.border)
-                    .relative()
-                    .child(
-                        Editor::new(&self.input_state)
-                            .h_full()
-                            .border(px(0.))
-                            .font_family("JetBrainsMono Nerd Font")
-                            .text_size(font_size),
-                    )
-                    .child(
-                        canvas(
-                            |_, _, _| {},
-                            move |_, _, _window, cx| {
-                                sync_scroll(&input_state, &preview, &scroll_sync, cx)
-                            },
-                        )
-                        .absolute()
-                        .size_full(),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .w_0()
-                    .rounded_lg()
-                    .border(px(1.))
-                    .border_color(theme.border)
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .relative()
-                            .size_full()
-                            .child(
-                                self.preview
-                                    .clone()
-                                    .cached(StyleRefinement::default().size_full()),
-                            )
-                            .vertical_scrollbar(self.preview.read(cx).list_state()),
-                    ),
+                canvas(
+                    |_, _, _| {},
+                    move |_, _, _window, cx| sync_scroll(&input_state, &preview, &scroll_sync, cx),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
     }
 }
@@ -319,12 +285,12 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use crate::actions::SelectItem;
+    use crate::actions::{SelectItem, ToggleEditorZoom, TogglePreviewZoom};
     use crate::repository::ItemRepository;
     use crate::store::ItemStore;
     use crate::testutils::setup;
     use async_trait::async_trait;
-    use gpui::{EntityInputHandler, point, px};
+    use gpui::{EntityInputHandler, Focusable, point, px};
     use oden_core::entities::item;
     use oden_core::errors::UpdateItemError;
     use oden_core::repository::{ItemRepositoryTrait, TitleRepositoryTrait};
@@ -613,5 +579,80 @@ mod tests {
         assert_eq!(editor_offset, px(0.));
         assert_eq!(preview_offset.item_ix, 0);
         assert_eq!(preview_offset.offset_in_item, px(0.));
+    }
+
+    fn click(cx: &mut gpui::VisualTestContext, selector: &'static str) {
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} should be on screen"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn test_clicking_zoom_buttons_zooms_each_panel_in_and_out(cx: &mut gpui::TestAppContext) {
+        let window = select_item_with_content(cx, "# Title".to_string());
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        for zoom_in in ["zoom-in-editor", "zoom-in-preview"] {
+            click(cx, zoom_in);
+            assert!(cx.debug_bounds("zoom-out").is_some());
+            click(cx, "zoom-out");
+            assert!(cx.debug_bounds("zoom-out").is_none());
+        }
+    }
+
+    #[gpui::test]
+    fn test_shortcuts_toggle_each_panel_zoom_without_editing_the_note(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = select_item_with_content(cx, "# Title".to_string());
+        cx.update(|cx| {
+            cx.bind_keys([
+                gpui::KeyBinding::new("cmd-shift-e", ToggleEditorZoom, Some("ROOT || LIST")),
+                gpui::KeyBinding::new("cmd-shift-v", TogglePreviewZoom, Some("ROOT || LIST")),
+            ])
+        });
+        let input_state = window
+            .update(cx, |root, _window, cx| {
+                root.list_view
+                    .read(cx)
+                    .editor()
+                    .read(cx)
+                    .input_state
+                    .clone()
+            })
+            .expect("window should be open");
+        window
+            .update(cx, |_root, window, cx| {
+                input_state.update(cx, |input, cx| input.focus(window, cx));
+            })
+            .expect("window should be open");
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+        for (keystroke, zoomed, editor_focused) in [
+            ("cmd-shift-e", true, true),
+            ("cmd-shift-e", false, true),
+            ("cmd-shift-v", true, false),
+            ("cmd-shift-v", false, false),
+            ("cmd-shift-v", true, false),
+            ("cmd-shift-e", true, true),
+            ("cmd-shift-e", false, true),
+        ] {
+            cx.simulate_keystrokes(keystroke);
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+            assert_eq!(cx.debug_bounds("zoom-out").is_some(), zoomed);
+            let focused = cx.update(|window, cx| {
+                input_state
+                    .read(cx)
+                    .focus_handle(cx)
+                    .contains_focused(window, cx)
+            });
+            assert_eq!(focused, editor_focused);
+        }
+        assert_eq!(cx.read(|cx| input_state.read(cx).value()), "# Title");
     }
 }

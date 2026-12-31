@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "comrak-gpui"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "anyhow",
  "comrak",
@@ -5297,7 +5297,7 @@ dependencies = [
 
 [[package]]
 name = "oden"
-version = "0.25.0"
+version = "0.25.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5322,7 +5322,7 @@ dependencies = [
 
 [[package]]
 name = "oden-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "anyhow",
  "async-trait",

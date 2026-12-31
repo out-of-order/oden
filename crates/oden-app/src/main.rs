@@ -33,7 +33,10 @@ impl AssetSource for Assets {
     }
 }
 
-use crate::actions::{DecreaseFontSize, DeleteItem, IncreaseFontSize, ResetFontSize, ToggleList};
+use crate::actions::{
+    DecreaseFontSize, DeleteItem, IncreaseFontSize, ResetFontSize, ToggleEditorZoom, ToggleList,
+    TogglePreviewZoom,
+};
 use crate::appstatus::AppStatus;
 use crate::persistence::PersistencePerNote;
 use crate::repository::{
@@ -76,6 +79,8 @@ async fn main() -> anyhow::Result<()> {
                 KeyBinding::new("cmd-=", IncreaseFontSize, Some("ROOT || LIST")),
                 KeyBinding::new("cmd--", DecreaseFontSize, Some("ROOT || LIST")),
                 KeyBinding::new("cmd-0", ResetFontSize, Some("ROOT || LIST")),
+                KeyBinding::new("cmd-shift-e", ToggleEditorZoom, Some("ROOT || LIST")),
+                KeyBinding::new("cmd-shift-v", TogglePreviewZoom, Some("ROOT || LIST")),
             ]);
             gpui_component::init(cx);
             setup_markdown_language_config(cx);

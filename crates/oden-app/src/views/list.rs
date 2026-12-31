@@ -75,7 +75,6 @@ impl ListView {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn editor(&self) -> Entity<EditorView> {
         self.entities.editor.clone()
     }
