@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.26.0](https://github.com/out-of-order/oden/compare/oden-v0.25.1...oden-v0.26.0) (2026-12-31)
+
+
+### Features
+
+* **oden-app:** use dock workspace ([#81](https://github.com/out-of-order/oden/issues/81)) ([e6f00c2](https://github.com/out-of-order/oden/commit/e6f00c22409f05f40ba32245bb2558d5f9678cf0))
+* use the gpui-d3-graph crate for graph mode ([#79](https://github.com/out-of-order/oden/issues/79)) ([d8aed18](https://github.com/out-of-order/oden/commit/d8aed181ef14f78b5d69fee3f0ada4f1ebb0aa1b))
+
 ## [0.25.1](https://github.com/out-of-order/oden/compare/oden-v0.25.0...oden-v0.25.1) (2026-12-21)
 
 
