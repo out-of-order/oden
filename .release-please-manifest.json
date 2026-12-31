@@ -1,5 +1,5 @@
 {
   "crates/oden-core": "0.8.1",
-  "crates/oden-app": "0.25.1",
+  "crates/oden-app": "0.26.0",
   "crates/comrak-gpui": "0.7.1"
 }
