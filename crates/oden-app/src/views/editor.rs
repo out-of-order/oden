@@ -155,6 +155,11 @@ impl EditorView {
         }
     }
 
+    pub(crate) fn focus_input(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input_state
+            .update(cx, |input_state, cx| input_state.focus(window, cx));
+    }
+
     pub(crate) fn toggle_zoom(&mut self, tile: Tile, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace
             .update(cx, |workspace, cx| workspace.toggle_zoom(tile, window, cx));

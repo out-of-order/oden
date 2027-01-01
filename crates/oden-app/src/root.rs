@@ -1,8 +1,8 @@
 #![allow(dead_code)]
 
 use gpui::{
-    AnyElement, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div, px,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, SharedString, Styled, Subscription, Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, Icon,
@@ -16,14 +16,18 @@ use crate::{
         SearchMode, SelectItem, Settings,
     },
     icons::IconName,
-    state::{AppMode, FontSizeState, SelectedIdState},
+    state::{AppMode, FocusModeState, FontSizeState, SelectedIdState},
     views::{issuelogs::IssueLogsView, list::ListView, titlebar::Titlebar},
 };
 use crate::{
-    actions::{ToggleEditorZoom, ToggleList, TogglePreviewZoom},
-    views::{graph::GraphView, panels::Tile},
+    actions::{ToggleEditorZoom, ToggleFocusMode, ToggleList, TogglePreviewZoom},
+    views::{
+        graph::GraphView,
+        panels::{Tile, hide_in_focus_mode},
+    },
 };
 
+const SIDEBAR_WIDTH: Pixels = px(56.0);
 const APP_VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 pub struct AppRoot {
@@ -47,6 +51,7 @@ impl AppRoot {
         let list_view =
             cx.new(|cx| ListView::new(window, cx, cx.focus_handle(), selected_id_state.clone()));
         let show_list = list_view.read(cx).entities.show_list_state.clone();
+        let focus_mode = list_view.read(cx).entities.focus_mode_state.clone();
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         Self {
@@ -57,7 +62,7 @@ impl AppRoot {
             list_view,
             graph_view: cx.new(|cx| GraphView::new(cx, window)),
             issue_logs_view: cx.new(|cx| IssueLogsView::new(cx, window)),
-            titlebar: cx.new(|cx| Titlebar::new(cx, window, show_list, focus.clone())),
+            titlebar: cx.new(|cx| Titlebar::new(cx, window, show_list, focus_mode, focus.clone())),
             selected_id_state,
             focus,
         }
@@ -96,11 +101,12 @@ impl AppRoot {
         div()
             .relative()
             .h_full()
-            .w(px(56.0))
+            .w(SIDEBAR_WIDTH)
             .flex_shrink_0()
             .flex()
             .flex_col()
             .bg(sidebar_bg)
+            .debug_selector(|| "sidebar".into())
             .child(
                 div()
                     .flex()
@@ -147,10 +153,28 @@ impl AppRoot {
             cx.notify();
             true
         });
+        if mode != AppMode::List && self.focus_mode(cx).active {
+            self.toggle_focus_mode(window, cx);
+        }
         if changed && mode == AppMode::Graph {
             self.graph_view
                 .update(cx, |graph_view, cx| graph_view.restart(cx, window));
         }
+    }
+
+    fn focus_mode(&self, cx: &App) -> FocusModeState {
+        *self.list_view.read(cx).entities.focus_mode_state.read(cx)
+    }
+
+    fn toggle_focus_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus_mode_state = self.list_view.read(cx).entities.focus_mode_state.clone();
+        focus_mode_state.update(cx, |focus_mode, _cx| focus_mode.toggle());
+        if self.focus_mode(cx).active {
+            self.update_mode(AppMode::List, window, cx);
+            let editor = self.list_view.read(cx).editor();
+            editor.update(cx, |editor, cx| editor.focus_input(window, cx));
+        }
+        cx.notify();
     }
 
     fn update_selected_id(&mut self, selected_id: Uuid, cx: &mut Context<Self>) {
@@ -170,7 +194,17 @@ impl Render for AppRoot {
         cx: &mut gpui::Context<Self>,
     ) -> impl gpui::IntoElement {
         let bg = cx.theme().background;
-        let sidebar = self.render_sidebar(cx);
+        let sidebar = div()
+            .h_full()
+            .w(SIDEBAR_WIDTH)
+            .flex_shrink_0()
+            .child(self.render_sidebar(cx));
+        let sidebar = hide_in_focus_mode(
+            "focus-sidebar",
+            self.focus_mode(cx),
+            sidebar,
+            |sidebar, visibility| sidebar.w(SIDEBAR_WIDTH * visibility),
+        );
         let mode = self.app_mode.read(cx);
         div()
             .track_focus(&self.focus)
@@ -227,7 +261,13 @@ impl Render for AppRoot {
                     }
                 }),
             )
+            .on_action(cx.listener(|this, _action: &ToggleFocusMode, window, cx| {
+                this.toggle_focus_mode(window, cx);
+            }))
             .on_action(cx.listener(|this, _action: &ToggleList, window, cx| {
+                if this.focus_mode(cx).active {
+                    return;
+                }
                 let show_list_state = this.list_view.read(cx).entities.show_list_state.clone();
                 show_list_state.update(cx, |show_list, _cx| {
                     *show_list = !*show_list;
@@ -269,7 +309,7 @@ impl AppRoot {
 
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
 
     use crate::{actions, state::AppMode, testutils::setup};
 
@@ -299,5 +339,40 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    fn test_focus_mode_hides_chrome_until_the_mode_changes(cx: &mut TestAppContext) {
+        let (window, app_mode_state, _selected_id_state) = setup(cx);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        let dispatch = |cx: &mut VisualTestContext, action: Box<dyn gpui::Action>| {
+            window
+                .update(cx, |root, window, cx| {
+                    root.focus.focus(window, cx);
+                    window.dispatch_action(action, cx);
+                })
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let chrome_visible = |cx: &mut VisualTestContext| {
+            cx.update(|window, _cx| window.refresh());
+            cx.run_until_parked();
+            ["sidebar", "item-header"].map(|selector| cx.debug_bounds(selector).is_some())
+        };
+
+        dispatch(cx, Box::new(actions::GraphMode));
+        dispatch(cx, Box::new(actions::ToggleFocusMode));
+        cx.read(|cx| assert_eq!(*app_mode_state.read(cx), AppMode::List));
+        assert_eq!(chrome_visible(cx), [false, false]);
+
+        dispatch(cx, Box::new(actions::ToggleFocusMode));
+        assert_eq!(chrome_visible(cx), [true, true]);
+
+        dispatch(cx, Box::new(actions::ToggleFocusMode));
+        dispatch(cx, Box::new(actions::IssueLogs));
+        cx.read(|cx| assert_eq!(*app_mode_state.read(cx), AppMode::IssueLogs));
+        dispatch(cx, Box::new(actions::ListMode));
+        assert_eq!(chrome_visible(cx), [true, true]);
     }
 }

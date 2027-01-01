@@ -5,7 +5,8 @@ use gpui::{
     Action, Animation, AnimationExt, AnyElement, AnyView, App, AppContext, Bounds, Context, Div,
     Empty, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, Pixels, Render, SharedString, Stateful, StatefulInteractiveElement,
-    StyleRefinement, Styled, Task, Window, canvas, div, prelude::FluentBuilder, px, size,
+    StyleRefinement, Styled, Task, Window, canvas, div, ease_in_out, prelude::FluentBuilder, px,
+    size,
 };
 use gpui_base::ResizeHandleContext;
 use gpui_component::{
@@ -24,13 +25,14 @@ use gpui_component::{
 use crate::{
     actions::{ToggleEditorZoom, TogglePreviewZoom},
     icons::IconName,
-    state::FontSizeState,
+    state::{FocusModeState, FontSizeState},
 };
 
 const TILE_MARGIN: Pixels = px(3.);
 const TITLE_BAR_HEIGHT: Pixels = px(30.);
 const ZOOM_DURATION: Duration = Duration::from_millis(280);
 const EASE_IN_SHARE: f32 = 0.3;
+const FOCUS_DURATION: Duration = Duration::from_millis(280);
 
 fn zoom_easing(delta: f32) -> f32 {
     if delta < EASE_IN_SHARE {
@@ -39,6 +41,33 @@ fn zoom_easing(delta: f32) -> f32 {
         let ease_out_share = 1. - EASE_IN_SHARE;
         1. - ease_out_share * ((1. - delta) / ease_out_share).powi(4)
     }
+}
+
+pub(crate) fn hide_in_focus_mode<E: Styled + IntoElement + 'static>(
+    id: &'static str,
+    focus_mode: FocusModeState,
+    element: E,
+    resize: impl Fn(E, f32) -> E + 'static,
+) -> AnyElement {
+    if focus_mode.transitions == 0 {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            (id, focus_mode.transitions),
+            Animation::new(FOCUS_DURATION).with_easing(ease_in_out),
+            move |element, delta| {
+                let visibility = if focus_mode.active { 1. - delta } else { delta };
+                if visibility >= 1. {
+                    element
+                } else if visibility <= 0. {
+                    element.hidden()
+                } else {
+                    resize(element.overflow_hidden(), visibility)
+                }
+            },
+        )
+        .into_any_element()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -289,7 +318,7 @@ impl Render for DragTitle {
     }
 }
 
-fn record_bounds(bounds_cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
+pub(crate) fn record_bounds(bounds_cell: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     canvas(move |bounds, _, _| bounds_cell.set(bounds), |_, _, _, _| {})
         .absolute()
         .top_0()

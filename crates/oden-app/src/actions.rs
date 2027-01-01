@@ -11,6 +11,7 @@ actions!(
     root,
     [
         ToggleList,
+        ToggleFocusMode,
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize,
