@@ -3,7 +3,7 @@ use gpui::{
     SharedString, Styled, Subscription, Window, div,
 };
 use gpui_component::{
-    ActiveTheme, Icon, TitleBar,
+    ActiveTheme, Disableable, Icon, Selectable, TitleBar,
     button::{Button, ButtonVariants},
     h_flex,
     label::Label,
@@ -11,13 +11,14 @@ use gpui_component::{
 };
 
 use crate::{
-    actions::{IssueLogs, ToggleList},
+    actions::{IssueLogs, ToggleFocusMode, ToggleList},
     appstatus::AppStatus,
     icons::IconName,
     persistence::{
         PersistencePerNote,
         PersistenceStatus::{self, Failed, Idle, Saving},
     },
+    state::FocusModeState,
 };
 
 pub(crate) struct Titlebar {
@@ -25,6 +26,7 @@ pub(crate) struct Titlebar {
     _persistence_sub: Subscription,
     persistence_status: PersistenceStatus,
     show_list: Entity<bool>,
+    focus_mode: Entity<FocusModeState>,
     focus: FocusHandle,
 }
 
@@ -33,6 +35,7 @@ impl Titlebar {
         cx: &mut Context<Self>,
         window: &mut Window,
         show_list: Entity<bool>,
+        focus_mode: Entity<FocusModeState>,
         focus: FocusHandle,
     ) -> Self {
         let _status_entity_sub =
@@ -47,6 +50,7 @@ impl Titlebar {
             _status_entity_sub,
             _persistence_sub,
             show_list,
+            focus_mode,
             focus,
             persistence_status: PersistenceStatus::Idle,
         }
@@ -121,6 +125,8 @@ impl Render for Titlebar {
             IconName::HideList
         };
 
+        let focus_mode_active = self.focus_mode.read(cx).active;
+
         let focus = self.focus.clone();
         TitleBar::new()
             // render the status of the app.
@@ -156,12 +162,33 @@ impl Render for Titlebar {
                             .h_3_4()
                             .ghost()
                             .tooltip_with_action("toggle item list", &ToggleList, Some("ROOT"))
-                            .on_click(move |_event, window, cx| {
-                                window.focus(&focus, cx);
-                                window.dispatch_action(Box::new(ToggleList), cx);
+                            .disabled(focus_mode_active)
+                            .on_click({
+                                let focus = focus.clone();
+                                move |_event, window, cx| {
+                                    window.focus(&focus, cx);
+                                    window.dispatch_action(Box::new(ToggleList), cx);
+                                }
                             })
                             .cursor(CursorStyle::PointingHand)
                             .child(Icon::new(show_list_icon).text_sm().text_color(muted)),
+                    )
+                    .child(
+                        Button::new("toggle_focus_mode")
+                            .h_3_4()
+                            .ghost()
+                            .selected(focus_mode_active)
+                            .tooltip_with_action(
+                                "toggle focus mode",
+                                &ToggleFocusMode,
+                                Some("ROOT"),
+                            )
+                            .on_click(move |_event, window, cx| {
+                                window.focus(&focus, cx);
+                                window.dispatch_action(Box::new(ToggleFocusMode), cx);
+                            })
+                            .cursor(CursorStyle::PointingHand)
+                            .child(Icon::new(IconName::Focus).text_sm().text_color(muted)),
                     ),
             )
             .child(self.render_persistence(cx))

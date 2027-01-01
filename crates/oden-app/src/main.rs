@@ -34,8 +34,8 @@ impl AssetSource for Assets {
 }
 
 use crate::actions::{
-    DecreaseFontSize, DeleteItem, IncreaseFontSize, ResetFontSize, ToggleEditorZoom, ToggleList,
-    TogglePreviewZoom,
+    DecreaseFontSize, DeleteItem, IncreaseFontSize, ResetFontSize, ToggleEditorZoom,
+    ToggleFocusMode, ToggleList, TogglePreviewZoom,
 };
 use crate::appstatus::AppStatus;
 use crate::persistence::PersistencePerNote;
@@ -75,6 +75,7 @@ async fn main() -> anyhow::Result<()> {
             cx.bind_keys([
                 KeyBinding::new("cmd-backspace", DeleteItem, Some("LIST")),
                 KeyBinding::new("cmd-b", ToggleList, Some("ROOT || LIST")),
+                KeyBinding::new("cmd-shift-d", ToggleFocusMode, Some("ROOT || LIST")),
                 KeyBinding::new("cmd-+", IncreaseFontSize, Some("ROOT || LIST")),
                 KeyBinding::new("cmd-=", IncreaseFontSize, Some("ROOT || LIST")),
                 KeyBinding::new("cmd--", DecreaseFontSize, Some("ROOT || LIST")),
