@@ -1,11 +1,11 @@
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui::{
-    AnyElement, App, AppContext, AsyncApp, BorrowAppContext, Context, CursorStyle::PointingHand,
-    Entity, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, ReadGlobal, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, deferred, div,
-    prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, AsyncApp, BorrowAppContext, Bounds, Context,
+    CursorStyle::PointingHand, Entity, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, ReadGlobal,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div,
+    prelude::FluentBuilder, px, relative,
 };
 use gpui_base::{Input, InputBase, input::InputEditorStyle};
 use gpui_component::{
@@ -31,9 +31,15 @@ use crate::{
     inputvaluewatcher::InputPersistence,
     persistence::{PersistencePerNote, PersistenceStatus},
     repository::{DeleteItemRepository, ItemRepository, TagsRepository, TitleRepository},
-    state::SelectedIdState,
+    state::{FocusModeState, SelectedIdState},
 };
-use crate::{models::Item, views::editor::EditorView};
+use crate::{
+    models::Item,
+    views::{
+        editor::EditorView,
+        panels::{hide_in_focus_mode, record_bounds},
+    },
+};
 
 pub(crate) struct ListView {
     _subscriptions: ListSubscriptions,
@@ -42,6 +48,7 @@ pub(crate) struct ListView {
     editing_tag: Option<usize>,
     highlighted_suggestion: Option<usize>,
     suggestions_dismissed: bool,
+    header_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 #[derive(Clone)]
@@ -51,6 +58,7 @@ pub(crate) struct ListEntities {
     list_state: Entity<ListState<ItemListDelegate>>,
     selected_id_state: Entity<SelectedIdState>,
     pub(crate) show_list_state: Entity<bool>,
+    pub(crate) focus_mode_state: Entity<FocusModeState>,
     pub(crate) title_input_state: Entity<InputState>,
     pub(crate) tags_input_state: Entity<InputState>,
 }
@@ -72,6 +80,7 @@ impl ListView {
             editing_tag: None,
             highlighted_suggestion: None,
             suggestions_dismissed: false,
+            header_bounds: Rc::default(),
         }
     }
 
@@ -91,6 +100,7 @@ impl ListView {
         let title_input_state = Self::build_title_input_state(window, cx);
         let tags_input_state = Self::build_tags_input_state(window, cx);
         let show_list_state = Self::build_show_list_state(cx);
+        let focus_mode_state = cx.new(|_| FocusModeState::default());
         ListEntities {
             input_state,
             editor,
@@ -99,6 +109,7 @@ impl ListView {
             title_input_state,
             tags_input_state,
             show_list_state,
+            focus_mode_state,
         }
     }
 
@@ -813,7 +824,100 @@ impl Render for ListView {
         let border_color = theme.border;
         let muted_color = theme.muted_foreground;
         let focus = self.focus_handle.clone();
-        let show_list = self.entities.show_list_state.read(cx);
+        let show_list = *self.entities.show_list_state.read(cx);
+        let focus_mode = *self.entities.focus_mode_state.read(cx);
+        let header_bounds = self.header_bounds.clone();
+
+        let item_list = div()
+            .w_1_5()
+            .border(px(1.0))
+            .border_color(border_color)
+            .rounded_lg()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .when(!show_list, |el| el.hidden())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .justify_center()
+                    .items_center()
+                    //  .border_b(px(1.0))
+                    // .border_color(border_color)
+                    .p_2()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap(px(5.0))
+                            .w_full()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_1()
+                                    .w_full()
+                                    .child(div())
+                                    .child(Label::new(SharedString::from("All Items")))
+                                    .child(
+                                        Button::new("new-item")
+                                            .icon(
+                                                Icon::new(IconName::Pencil)
+                                                    .small()
+                                                    .text_color(muted_color),
+                                            )
+                                            .cursor(PointingHand)
+                                            .tooltip("New Item")
+                                            .on_click(move |_event, window, cx| {
+                                                focus.focus(window, cx);
+                                                window.dispatch_action(
+                                                    Box::new(actions::NewItem),
+                                                    cx,
+                                                );
+                                            })
+                                            .ghost(),
+                                    ),
+                            )
+                            .child(
+                                gpui_component::input::Input::new(&self.entities.input_state)
+                                    .prefix(
+                                        Icon::new(IconName::Search).small().text_color(muted_color),
+                                    ),
+                            ),
+                    ),
+            )
+            .child(
+                List::new(&self.entities.list_state)
+                    .flex()
+                    .flex_col()
+                    .gap_5(),
+            )
+            .context_menu(|menu, _window, _cx| menu.menu("Delete Item", Box::new(DeleteItem)));
+        let header = div().flex_shrink_0().child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .debug_selector(|| "item-header".into())
+                .child(record_bounds(self.header_bounds.clone()))
+                .child(
+                    InputBase::new("title-input")
+                        .child(Input::new(&self.entities.title_input_state))
+                        .p_2()
+                        .font_weight(FontWeight::BOLD)
+                        .text_xl()
+                        .text_color(cx.theme().primary)
+                        .border_color(cx.theme().border),
+                )
+                .child(tags_editor),
+        );
+
         div()
             .track_focus(&self.focus_handle)
             .key_context("LIST")
@@ -882,85 +986,12 @@ impl Render for ListView {
             .flex_row()
             .flex()
             .gap_1()
-            .child(
-                div()
-                    .w_1_5()
-                    .border(px(1.0))
-                    .border_color(border_color)
-                    .rounded_lg()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .when(!*show_list, |el| el.hidden())
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .flex_row()
-                            .justify_center()
-                            .items_center()
-                            //  .border_b(px(1.0))
-                            // .border_color(border_color)
-                            .p_2()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(5.0))
-                                    .w_full()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .justify_between()
-                                            .gap_1()
-                                            .w_full()
-                                            .child(div())
-                                            .child(Label::new(SharedString::from("All Items")))
-                                            .child(
-                                                Button::new("new-item")
-                                                    .icon(
-                                                        Icon::new(IconName::Pencil)
-                                                            .small()
-                                                            .text_color(muted_color),
-                                                    )
-                                                    .cursor(PointingHand)
-                                                    .tooltip("New Item")
-                                                    .on_click(move |_event, window, cx| {
-                                                        focus.focus(window, cx);
-                                                        window.dispatch_action(
-                                                            Box::new(actions::NewItem),
-                                                            cx,
-                                                        );
-                                                    })
-                                                    .ghost(),
-                                            ),
-                                    )
-                                    .child(
-                                        gpui_component::input::Input::new(
-                                            &self.entities.input_state,
-                                        )
-                                        .prefix(
-                                            Icon::new(IconName::Search)
-                                                .small()
-                                                .text_color(muted_color),
-                                        ),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        List::new(&self.entities.list_state)
-                            .flex()
-                            .flex_col()
-                            .gap_5(),
-                    )
-                    .context_menu(|menu, _window, _cx| {
-                        menu.menu("Delete Item", Box::new(DeleteItem))
-                    }),
-            )
+            .child(hide_in_focus_mode(
+                "focus-list",
+                focus_mode,
+                item_list,
+                |list, visibility| list.w(relative(0.2 * visibility)),
+            ))
             .child(
                 div()
                     .flex_1()
@@ -968,16 +999,14 @@ impl Render for ListView {
                     .flex_col()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(
-                        InputBase::new("title-input")
-                            .child(Input::new(&self.entities.title_input_state))
-                            .p_2()
-                            .font_weight(FontWeight::BOLD)
-                            .text_xl()
-                            .text_color(cx.theme().primary)
-                            .border_color(cx.theme().border),
-                    )
-                    .child(tags_editor)
+                    .child(hide_in_focus_mode(
+                        "focus-header",
+                        focus_mode,
+                        header,
+                        move |header, visibility| {
+                            header.h(header_bounds.get().size.height * visibility)
+                        },
+                    ))
                     .child(div().flex_1().min_h_0().child(self.entities.editor.clone())),
             )
     }

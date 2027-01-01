@@ -22,6 +22,19 @@ impl SelectedIdState {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct FocusModeState {
+    pub active: bool,
+    pub transitions: usize,
+}
+
+impl FocusModeState {
+    pub fn toggle(&mut self) {
+        self.active = !self.active;
+        self.transitions += 1;
+    }
+}
+
 pub struct FontSizeState {
     size: f32,
 }
