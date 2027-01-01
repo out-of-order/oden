@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.27.0](https://github.com/out-of-order/oden/compare/oden-v0.26.0...oden-v0.27.0) (2027-01-01)
+
+
+### Features
+
+* **oden-app:** add focus mode ([7b6a548](https://github.com/out-of-order/oden/commit/7b6a54838e885722de6d5ab969c4ec92feed2e20))
+* **oden-app:** add sorting and tag filtering to list mode ([#85](https://github.com/out-of-order/oden/issues/85)) ([17921cf](https://github.com/out-of-order/oden/commit/17921cf36bc27198be1d6cacdd1156c31fc7270e))
+
 ## [0.26.0](https://github.com/out-of-order/oden/compare/oden-v0.25.1...oden-v0.26.0) (2026-12-31)
 
 
