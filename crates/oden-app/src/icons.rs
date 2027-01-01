@@ -15,6 +15,7 @@ pub enum IconName {
     ShowList,
     HideList,
     Focus,
+    Filter,
 }
 
 impl IconNamed for IconName {
@@ -32,6 +33,7 @@ impl IconNamed for IconName {
             IconName::HideList => "icons/hide-list.svg",
             IconName::ShowList => "icons/show-list.svg",
             IconName::Focus => "icons/focus.svg",
+            IconName::Filter => "icons/filter.svg",
         }
         .into()
     }

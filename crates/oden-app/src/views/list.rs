@@ -1,11 +1,11 @@
-use std::{cell::Cell, rc::Rc, sync::Arc};
+use std::{cell::Cell, cmp::Reverse, collections::BTreeSet, rc::Rc, sync::Arc};
 
 use gpui::{
     AnyElement, App, AppContext, AsyncApp, BorrowAppContext, Bounds, Context,
     CursorStyle::PointingHand, Entity, FocusHandle, Focusable, FontWeight, Hsla,
     InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, ReadGlobal,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, deferred, div,
-    prelude::FluentBuilder, px, relative,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
+    deferred, div, prelude::FluentBuilder, px, relative,
 };
 use gpui_base::{Input, InputBase, input::InputEditorStyle};
 use gpui_component::{
@@ -15,7 +15,7 @@ use gpui_component::{
     input::{InputEvent, InputState},
     label::Label,
     list::{List, ListDelegate, ListItem, ListState},
-    menu::ContextMenuExt,
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     tag::Tag,
     v_flex,
 };
@@ -200,6 +200,8 @@ impl ListView {
             selected_index: None,
             focus: focus_handle.clone(),
             query: String::new(),
+            sort_order: SortOrder::default(),
+            tag_filter: BTreeSet::new(),
         };
         delegate.set_all_items(items);
         cx.new(|cx| ListState::new(delegate, window, cx))
@@ -210,17 +212,13 @@ impl ListView {
         cx: &mut Context<Self>,
         entities: ListEntities,
     ) -> ListSubscriptions {
-        let list_state_clone = entities.list_state.clone();
         let input_sub = cx.subscribe_in(
             &entities.input_state,
             window,
-            move |_view, state, event, _window, cx| {
+            |view, state, event, window, cx| {
                 if let InputEvent::Change = event {
                     let query = state.read(cx).value().clone();
-                    cx.update_entity(&list_state_clone, |state, _cx| {
-                        state.delegate_mut().set_query(query);
-                    });
-                    cx.notify();
+                    view.update_list(window, cx, |delegate| delegate.set_query(query));
                 }
             },
         );
@@ -232,9 +230,7 @@ impl ListView {
             cx.update_entity(&list_state_clone, |state, _cx| {
                 let delegate = state.delegate_mut();
                 delegate.set_all_items(all_items);
-                delegate.selected_index = selected_id
-                    .and_then(|id| delegate.items.iter().position(|item| item.id == id))
-                    .map(IndexPath::new);
+                delegate.selected_index = delegate.index_of(selected_id);
             });
             cx.notify();
         });
@@ -301,12 +297,11 @@ impl ListView {
             window,
             move |this, selected_id_state, window, cx| {
                 let selected_id = selected_id_state.read(cx).selected_id;
-                let selected_index = {
-                    let state = entities.list_state.read(cx);
-                    selected_id
-                        .and_then(|id| state.delegate().items.iter().position(|item| item.id == id))
-                        .map(IndexPath::new)
-                };
+                let selected_index = entities
+                    .list_state
+                    .read(cx)
+                    .delegate()
+                    .index_of(selected_id);
                 entities.list_state.update(cx, |state, cx| {
                     state.set_selected_index(selected_index, window, cx);
                 });
@@ -345,12 +340,21 @@ struct ListSubscriptions {
     _tags_input_state_sub: Subscription,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+enum SortOrder {
+    #[default]
+    Name,
+    Date,
+}
+
 struct ItemListDelegate {
     items: Vec<Item>,
     all_items: Vec<Item>,
     selected_index: Option<IndexPath>,
     focus: FocusHandle,
     query: String,
+    sort_order: SortOrder,
+    tag_filter: BTreeSet<SharedString>,
 }
 
 fn tag_color(name: &str, theme: &gpui_component::Theme) -> Hsla {
@@ -392,15 +396,49 @@ impl ItemListDelegate {
         self.recompute_items();
     }
 
+    fn set_sort_order(&mut self, sort_order: SortOrder) {
+        self.sort_order = sort_order;
+        self.recompute_items();
+    }
+
+    fn toggle_tag_filter(&mut self, tag: SharedString) {
+        if !self.tag_filter.remove(&tag) {
+            self.tag_filter.insert(tag);
+        }
+        self.recompute_items();
+    }
+
+    fn clear_tag_filter(&mut self) {
+        self.tag_filter.clear();
+        self.recompute_items();
+    }
+
+    fn index_of(&self, item_id: Option<Uuid>) -> Option<IndexPath> {
+        let item_id = item_id?;
+        self.items
+            .iter()
+            .position(|item| item.id == item_id)
+            .map(IndexPath::new)
+    }
+
     fn recompute_items(&mut self) {
+        self.tag_filter
+            .retain(|tag| self.all_items.iter().any(|item| item.tags.contains(tag)));
         let query = self.query.as_str();
         let mut visible: Vec<Item> = self
             .all_items
             .iter()
             .filter(|item| item.name.to_string().to_lowercase().contains(query))
+            .filter(|item| {
+                self.tag_filter.is_empty()
+                    || item.tags.iter().any(|tag| self.tag_filter.contains(tag))
+            })
             .cloned()
             .collect();
-        visible.sort_by_key(|i| i.name.to_lowercase());
+        match self.sort_order {
+            SortOrder::Name => visible.sort_by_cached_key(|item| item.name.to_lowercase()),
+            SortOrder::Date => visible.sort_by_key(|item| Reverse(item.created_at)),
+        }
         self.items = visible;
     }
 }
@@ -473,7 +511,90 @@ impl ListDelegate for ItemListDelegate {
     }
 }
 
+fn build_filter_menu(
+    menu: PopupMenu,
+    view: &WeakEntity<ListView>,
+    list_state: &Entity<ListState<ItemListDelegate>>,
+    cx: &App,
+) -> PopupMenu {
+    let delegate = list_state.read(cx).delegate();
+    let sort_item = |label: &'static str, sort_order: SortOrder| {
+        let view = view.clone();
+        PopupMenuItem::new(label)
+            .checked(delegate.sort_order == sort_order)
+            .on_click(move |_event, window, cx| {
+                if let Err(error) = view.update(cx, |view, cx| {
+                    view.update_list(window, cx, |delegate| delegate.set_sort_order(sort_order));
+                }) {
+                    eprintln!("failed to sort items: {error}");
+                }
+            })
+    };
+    let mut menu = menu
+        .scrollable(true)
+        .max_h(px(400.0))
+        .label("Sort by")
+        .item(sort_item("Name", SortOrder::Name))
+        .item(sort_item("Date", SortOrder::Date))
+        .separator()
+        .label("Filter by tag");
+
+    let tags: BTreeSet<SharedString> = ItemStore::get(cx)
+        .items
+        .values()
+        .flat_map(|item| item.tags.iter().cloned())
+        .collect();
+    if tags.is_empty() {
+        return menu.item(PopupMenuItem::new("No tags yet").disabled(true));
+    }
+    for tag in tags {
+        let view = view.clone();
+        menu = menu.item(
+            PopupMenuItem::new(tag.clone())
+                .checked(delegate.tag_filter.contains(&tag))
+                .on_click(move |_event, window, cx| {
+                    if let Err(error) = view.update(cx, |view, cx| {
+                        view.update_list(window, cx, |delegate| {
+                            delegate.toggle_tag_filter(tag.clone())
+                        });
+                    }) {
+                        eprintln!("failed to filter items: {error}");
+                    }
+                }),
+        );
+    }
+    if delegate.tag_filter.is_empty() {
+        return menu;
+    }
+    let view = view.clone();
+    menu.separator()
+        .item(
+            PopupMenuItem::new("Clear tag filter").on_click(move |_event, window, cx| {
+                if let Err(error) = view.update(cx, |view, cx| {
+                    view.update_list(window, cx, ItemListDelegate::clear_tag_filter);
+                }) {
+                    eprintln!("failed to clear the tag filter: {error}");
+                }
+            }),
+        )
+}
+
 impl ListView {
+    fn update_list(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut ItemListDelegate),
+    ) {
+        let selected_id = self.entities.selected_id_state.read(cx).selected_id;
+        self.entities.list_state.update(cx, |state, cx| {
+            change(state.delegate_mut());
+            let selected_index = state.delegate().index_of(selected_id);
+            state.set_selected_index(selected_index, window, cx);
+        });
+        cx.notify();
+    }
+
     fn selected_tags(&self, cx: &App) -> Option<(Uuid, Vec<SharedString>)> {
         let item_id = self.entities.selected_id_state.read(cx).selected_id?;
         let item = ItemStore::get(cx).items.get(&item_id)?;
@@ -827,6 +948,30 @@ impl Render for ListView {
         let show_list = *self.entities.show_list_state.read(cx);
         let focus_mode = *self.entities.focus_mode_state.read(cx);
         let header_bounds = self.header_bounds.clone();
+        let filter_color = if self
+            .entities
+            .list_state
+            .read(cx)
+            .delegate()
+            .tag_filter
+            .is_empty()
+        {
+            muted_color
+        } else {
+            theme.primary
+        };
+        let view = cx.weak_entity();
+        let list_state = self.entities.list_state.clone();
+        let filter_button = div().debug_selector(|| "filter-items".into()).child(
+            Button::new("filter-items")
+                .icon(Icon::new(IconName::Filter).small().text_color(filter_color))
+                .cursor(PointingHand)
+                .tooltip("Sort and Filter")
+                .ghost()
+                .dropdown_menu(move |menu, _window, cx| {
+                    build_filter_menu(menu, &view, &list_state, cx)
+                }),
+        );
 
         let item_list = div()
             .w_1_5()
@@ -863,7 +1008,7 @@ impl Render for ListView {
                                     .justify_between()
                                     .gap_1()
                                     .w_full()
-                                    .child(div())
+                                    .child(filter_button)
                                     .child(Label::new(SharedString::from("All Items")))
                                     .child(
                                         Button::new("new-item")
@@ -921,7 +1066,8 @@ impl Render for ListView {
         div()
             .track_focus(&self.focus_handle)
             .key_context("LIST")
-            .on_action(cx.listener(move |this, _action: &NewItem, _window, cx| {
+            .on_action(cx.listener(move |this, _action: &NewItem, window, cx| {
+                this.update_list(window, cx, ItemListDelegate::clear_tag_filter);
                 let selected_id_state = this.entities.selected_id_state.clone();
                 let repository = cx.global::<ItemRepository>().0.clone();
                 cx.spawn(async move |_this, cx| {
@@ -1021,9 +1167,10 @@ mod tests {
     use crate::store::ItemStore;
     use crate::testutils::setup;
     use async_trait::async_trait;
-    use chrono::Utc;
+    use chrono::{TimeDelta, Utc};
     use gpui::Focusable;
-    use gpui::{SharedString, TestAppContext};
+    use gpui::{Modifiers, SharedString, TestAppContext, VisualTestContext};
+    use gpui_component::IndexPath;
     use oden_core::entities::item;
     use oden_core::errors::UpdateItemError;
     use oden_core::repository::{ItemRepositoryTrait, TagsRepositoryTrait, TitleRepositoryTrait};
@@ -1172,6 +1319,84 @@ mod tests {
             })
             .unwrap();
         assert!(dismissed);
+    }
+
+    #[gpui::test]
+    fn test_filter_menu_sorts_and_filters_items(cx: &mut TestAppContext) {
+        let (window, _app_mode_state, selected_id_state) = setup(cx);
+        cx.update(|cx| {
+            let created_at = Utc::now();
+            for item in ItemStore::get_mut(cx).items.values_mut() {
+                let age_in_days = match item.name.as_ref() {
+                    "Start docker compose" => 0,
+                    "Architecture notes" => 1,
+                    _ => 2,
+                };
+                item.created_at = created_at - TimeDelta::days(age_in_days);
+            }
+        });
+        cx.run_until_parked();
+        let visible_names = |cx: &mut TestAppContext| -> Vec<SharedString> {
+            window
+                .update(cx, |root, _window, cx| {
+                    let list_state = root.list_view.read(cx).entities.list_state.read(cx);
+                    list_state
+                        .delegate()
+                        .items
+                        .iter()
+                        .map(|item| item.name.clone())
+                        .collect()
+                })
+                .unwrap()
+        };
+        let choose_menu_entry = |cx: &mut TestAppContext, position: usize| {
+            let mut visual_cx = VisualTestContext::from_window(*window, cx);
+            let button = visual_cx
+                .debug_bounds("filter-items")
+                .expect("filter button should be painted");
+            visual_cx.simulate_click(button.center(), Modifiers::default());
+            visual_cx.run_until_parked();
+            for _ in 0..position {
+                visual_cx.simulate_keystrokes("down");
+            }
+            visual_cx.simulate_keystrokes("enter");
+            visual_cx.run_until_parked();
+        };
+        assert_eq!(
+            visible_names(cx),
+            ["Architecture notes", "Axum handler", "Start docker compose"]
+        );
+
+        choose_menu_entry(cx, 3);
+        assert_eq!(
+            visible_names(cx),
+            ["Start docker compose", "Architecture notes", "Axum handler"]
+        );
+
+        let target_id = cx.update(|cx| {
+            ItemStore::get(cx)
+                .items
+                .values()
+                .find(|item| item.name == "Axum handler")
+                .map(|item| item.id)
+                .expect("mock store should contain the snippet")
+        });
+        cx.update(|cx| {
+            selected_id_state.update(cx, |state, cx| {
+                state.selected_id = Some(target_id);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+
+        choose_menu_entry(cx, 4);
+        assert_eq!(visible_names(cx), ["Axum handler"]);
+        window
+            .update(cx, |root, _window, cx| {
+                let list_state = root.list_view.read(cx).entities.list_state.read(cx);
+                assert_eq!(list_state.selected_index(), Some(IndexPath::new(0)));
+            })
+            .unwrap();
     }
 
     #[gpui::test]
